@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.7.1
+// @version      0.7.2
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -147,7 +147,7 @@ select{width:auto;max-width:100%}
 .qty{display:inline-flex;align-items:center;gap:2px}.qty button{min-height:26px;padding:0 8px}
 .chip{display:inline-block;font-size:11px;padding:0 6px;border-radius:6px;border:1px solid #35503f;margin:1px}
 details summary{cursor:pointer}
-@media (max-width:900px){main{grid-template-columns:1fr;grid-template-rows:auto auto;overflow:auto}#left{height:auto}aside{border-left:0}}
+@media (max-width:900px){main{grid-template-columns:1fr;grid-template-rows:auto auto;overflow:auto;-webkit-overflow-scrolling:touch}#left{height:auto}aside{border-left:0;display:block;min-height:auto}#pane{overflow:visible}}
 </style>
 <button id="open" title="領地の専ブラを開く（Alt+A）">専ブラ</button><button id="goTerr" style="display:none"></button>
 <div id="toast"></div>
