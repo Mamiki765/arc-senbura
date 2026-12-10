@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.6.1
+// @version      0.6.2
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -328,10 +328,13 @@ function renderTabs(){
   if(d&&String(d.id)===cur){if(d.is_owner)addMyChar(d.character?.character_id);if(myChars.has(d.character?.character_id)&&!ids.includes(cur)){ids.push(cur);LS.set('arc-board-ids',ids)}}
   const tmp=cur&&!ids.includes(cur)?` <button class="on" title="タブに登録していない拠点（見ているだけ）">${esc(d&&String(d.id)===cur?d.name:'#'+cur)}（未登録）</button> <button id="tmpAdd">＋タブに追加</button>`:'';
   $('#tabs').innerHTML=ids.map(i=>{const n=names[i];const expc=n?.expc??(bd[i]?bd[i].contrib==null:false);return `<button data-tab="${esc(i)}" class="${i===cur?'on':''}${expc?' expc':''}" title="${esc((n?.char||'')+(expc?'（EXPC）':'')+'／右クリックで名前を変更')}">${esc(tn[i]||n?.char?.trim().split(/[・\s　]+/).pop()||n?.name||('#'+i))}${n?.cid&&n.cid===active?' ●':''}</button>`}).join(' ')+tmp+` <button id="addTab" title="拠点番号を追加">＋</button>`;
-  R.querySelectorAll('[data-tab]').forEach(b=>b.oncontextmenu=e=>{e.preventDefault();const i=b.dataset.tab;const tn=LS.get('arc-senbura-tabnames',{});ask('タブの名前（空にすると元に戻ります）',{input:tn[i]||''}).then(async v=>{if(v===null)return;if(v.trim())tn[i]=v.trim().slice(0,20);else delete tn[i];LS.set('arc-senbura-tabnames',tn);renderTabs()});});
-  R.querySelectorAll('[data-tab]').forEach(b=>b.onclick=async()=>{if(busy)return;await load(b.dataset.tab,{switchChar:autoSwitch});followPage()});
+  const rename=i=>{const tn=LS.get('arc-senbura-tabnames',{});ask('タブの名前（空にすると元に戻ります）',{input:tn[i]||''}).then(v=>{if(v===null)return;if(v.trim())tn[i]=v.trim().slice(0,20);else delete tn[i];LS.set('arc-senbura-tabnames',tn);renderTabs()})};
+  // スマホは長押しで名前変更
+  R.querySelectorAll('[data-tab]').forEach(b=>{let t=null;b.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')return;t=setTimeout(()=>{t=null;b.__lp=1;rename(b.dataset.tab)},600)});const cl=()=>{if(t){clearTimeout(t);t=null}};b.addEventListener('pointerup',cl);b.addEventListener('pointercancel',cl);b.addEventListener('pointerleave',cl);b.addEventListener('contextmenu',cl);b.style.webkitTouchCallout='none';b.style.userSelect='none'});
+R.querySelectorAll('[data-tab]').forEach(b=>b.oncontextmenu=e=>{e.preventDefault();const i=b.dataset.tab;const tn=LS.get('arc-senbura-tabnames',{});ask('タブの名前（空にすると元に戻ります）',{input:tn[i]||''}).then(async v=>{if(v===null)return;if(v.trim())tn[i]=v.trim().slice(0,20);else delete tn[i];LS.set('arc-senbura-tabnames',tn);renderTabs()});});
+  R.querySelectorAll('[data-tab]').forEach(b=>b.onclick=async()=>{if(b.__lp){b.__lp=0;return}if(busy)return;await load(b.dataset.tab,{switchChar:autoSwitch});followPage()});
   const ta=R.querySelector('#tmpAdd');if(ta)ta.onclick=()=>{if(cur&&!ids.includes(cur)){ids.push(cur);LS.set('arc-board-ids',ids)}renderTabs()};
-  $('#addTab').onclick=()=>{ask('拠点番号（/territory/○○ の数字）',{input:''}).then(async v=>{const n=(String(v||'').match(/\d+/)||[])[0];if(n&&!ids.includes(String(+n))){ids.push(String(+n));LS.set('arc-board-ids',ids);renderTabs()}});};
+  $('#addTab').onclick=()=>{ask('拠点番号（/territory/○○ の数字。いくつか入れるときは空白やカンマで区切る）',{input:''}).then(v=>{const ns=(String(v||'').match(/\d+/g)||[]).map(n=>String(+n));let add=0;for(const n of ns)if(!ids.includes(n)){ids.push(n);add++}if(add){LS.set('arc-board-ids',ids);renderTabs()}});};
   if(d){$('#stat').innerHTML=`${esc(d.name)}（${esc(d.character?.name)}）　Lv<b>${d.level}</b> ${fmt(d.exp)}/${fmt(d.next_level_required_exp)}　予算 <b class="${isHidden()?'bad':''}">${isHidden()?'非表示':fmt(d.funds)}</b>　住民 <b>${fmt(d.population)}/${fmt(d.housing_capacity)}</b>${d.pending_achievement_clears?.length?`　<button id="achNew" class="go" style="min-height:24px;padding:0 8px">★未読実績 ${d.pending_achievement_clears.length}</button>`:''}`;const an=R.querySelector('#achNew');if(an)an.onclick=()=>{tab='ach';renderSide()}
     const en=LS.get(ENDK,0);if(en){$('#stat').insertAdjacentHTML('beforeend',`　<button id="evEnd" class="go" style="min-height:24px;padding:0 8px">📜終わったイベント ${en}</button>`);R.querySelector('#evEnd').onclick=()=>{LS.set(ENDK,0);tab='ev';showLog=1;renderAll()}}}
 }
