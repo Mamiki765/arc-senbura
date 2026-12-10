@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.6.2
+// @version      0.6.3
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -205,12 +205,14 @@ const resOf=rid=>d.resources.find(r=>String(r.resource_id)===String(rid));
 // 施設の輸送費 = 施設に上下左右で接するマスの shipping_cost_map の最小値（自分のマスが0なら0）。
 // 同じ施設が上下左右でつながる（完成済み）と1つのコンバイン。代表（稼働中で一番安い）は塊の最安値を払い、
 // 残りは高い順に k番目の値が k×15 を超える間だけ 15,30,45… を払う（超えなければ元の値）。
-function baseShip(x,y,size){const m=d.shipping_cost_map;if(!m)return null;const w=W(),h=H();if(x>=0&&y>=0&&x<w&&y<h&&(m[y*w+x]??0)===0)return 0;
+function baseShip(x,y,size){return d.shipping_cost_map?baseShipM(d.shipping_cost_map,W(),H(),x,y,size):null}
+function baseShipM(m,w,h,x,y,size){if(x>=0&&y>=0&&x<w&&y<h&&(m[y*w+x]??0)===0)return 0;
   const s=Math.max(1,size||1),o=new Set();for(let a=0;a<s;a++)for(let b=0;b<s;b++){const X=x+b,Y=y+a;if(X<0||Y<0||X>=w||Y>=h)continue;o.add(Y*w+X)}
   let u=null;for(const c of o){const cx=c%w,cy=Math.floor(c/w);for(const[dx,dy]of[[-1,0],[1,0],[0,-1],[0,1]]){const X=cx+dx,Y=cy+dy;if(X<0||Y<0||X>=w||Y>=h)continue;const r=Y*w+X;if(o.has(r))continue;const t=m[r]??0;if(u===null||t<u)u=t}}return u??0}
-function shipCalc(list){
+function shipCalc(list){return shipCalcM(d.shipping_cost_map,W(),H(),list)}
+function shipCalcM(m,w,h,list){
   // list: [{key,fid,x,y,size,built,active}]
-  const w=W(),h=H(),n=list.length,base=list.map(f=>baseShip(f.x,f.y,f.size)??0),cost=[...base],gid=new Array(n).fill(-1),groups=[];
+  const n=list.length,base=list.map(f=>baseShipM(m,w,h,f.x,f.y,f.size)??0),cost=[...base],gid=new Array(n).fill(-1),groups=[];
   const cellOf=new Map(),cells=list.map((f,i)=>{const c=[];if(!f.built)return c;const s=Math.max(1,f.size||1);for(let a=0;a<s;a++)for(let b=0;b<s;b++){const X=f.x+b,Y=f.y+a;if(X<0||Y<0||X>=w||Y>=h)continue;const k=Y*w+X;c.push(k);(cellOf.get(k)||cellOf.set(k,[]).get(k)).push(i)}return c});
   const seen=new Uint8Array(n);
   for(let e=0;e<n;e++){if(!list[e].built||seen[e]||!cells[e].length)continue;const o=[e];seen[e]=1;
@@ -375,7 +377,7 @@ function slim(t){
     terrain:t.terrain?.name,cells:t.terrain.map_cells,ship:t.shipping_cost_map,
     ct:t.cell_types.map(c=>pick(c,['id','name','color','shipping_cost'])),
     fm:t.facility_masters.map(f=>pick(f,['id','name','category_id','size','max_placeable_count','gain_exp','base_build_cost','building_materials','production_materials','location_conditions','required_workers','prerequisite_area_level','base_population_capacity'])),
-    fac:t.facilities.map(f=>({id:f.id,fid:f.facility_id,name:f.name,x:f.x,y:f.y,size:f.size,level:f.level,building:f.is_building,rate:f.labor?.operating_rate,req:f.required_workers,lab:f.labor?.aptitudes,flows:(f.production_flows||[]).map(p=>({name:p.name,v:p.computed??p.amount}))})),
+    fac:t.facilities.map(f=>({id:f.id,fid:f.facility_id,name:f.name,x:f.x,y:f.y,size:f.size,level:f.level,building:f.is_building,act:f.shipping_active,rate:f.labor?.operating_rate,req:f.required_workers,lab:f.labor?.aptitudes,flows:(f.production_flows||[]).map(p=>({name:p.name,v:p.computed??p.amount}))})),
     coh:t.cohorts.map(c=>({cid:c.cohort_id,fid:c.facility_id,name:c.name,count:c.count,cost:c.recruit_cost,can:c.can_recruit,apt:Object.fromEntries((c.aptitudes||[]).map(a=>[a.aptitude,a.value]))})),
     res:t.resources.map(r=>({id:r.resource_id,name:r.name,amt:r.amount,sell:r.sell_rate,buy:r.buy_rate,psell:r.policy_sell_rate,pbuy:r.policy_buy_rate})),
     ev:(t.events||[]).map(e=>({name:e.name,eff:e.effect_text,left:e.remain_turn,imp:e.importance,self:e.can_resolve_self,cost:e.cost_summary,x:e.x,y:e.y,loc:e.has_location,other:e.can_resolve_other,req:e.help_requested,lock:e.locks_facility})),
@@ -410,6 +412,8 @@ function occ(b){const s=new Map();for(const f of b.fac)for(let dy=0;dy<f.size;dy
 function price(b,name,k){const r=b.res.find(r=>r.name===name);return r?r[k]/1000:0}
 function priceId(b,id,k){const r=b.res.find(r=>r.id===id);return r?r[k]/1000:0}
 function transport(b,o,x,y){let m=Infinity;for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W||Y>=W)continue;m=Math.min(m,b.ship[Y*W+X])}return m}
+const brdRow=f=>({key:String(f.id),fid:String(f.fid),x:f.x,y:f.y,size:f.size||1,built:!f.building&&(f.level??1)>=1,active:f.act});
+const shCache=new WeakMap();function shipB(b){if(!b.ship||!b.ship.length)return null;let r=shCache.get(b);if(!r){r=shipCalcM(b.ship,W,W,b.fac.map(brdRow));shCache.set(b,r)}return r}
 function suggestions(b){
   const o=occ(b),out=[];
   for(const m of b.fm.filter(m=>m.category_id==='5'&&m.prerequisite_area_level<=b.level)){
@@ -417,7 +421,9 @@ function suggestions(b){
     const lc=Object.fromEntries(m.location_conditions.filter(l=>l.acceptable).map(l=>[+l.cell_type_id,l]));
     for(let i=0;i<W*W;i++){
       if(o.has(i))continue;const l=lc[b.cells[i]];if(!l)continue;
-      const x=i%W,y=(i/W)|0,tr=transport(b,o,x,y);if(tr>200)continue;
+      const x=i%W,y=(i/W)|0;let tr=transport(b,o,x,y);if(tr>200)continue;
+      // コンバイン込みの輸送費増（同種が隣にあるときだけ計算し直す）
+      const S0=shipB(b);if(S0&&b.fac.some(f=>String(f.fid)===String(m.id)&&!f.building&&Math.abs(f.x-x)+Math.abs(f.y-y)===1)){const L2=b.fac.map(brdRow);L2.push({key:'n',fid:String(m.id),x,y,size:1,built:true,active:true});tr=shipCalcM(b.ship,W,W,L2).total-S0.total}
       let val=0,out1=[];for(const p of m.production_materials){const a=p.amount*l.production_ratio/100;val+=a*priceId(b,p.resource_id,'psell');out1.push(Math.round(a))}
       const cost=m.base_build_cost*l.building_cost_ratio/100+m.building_materials.reduce((s,r)=>s+r.amount*l.building_cost_ratio/100*priceId(b,r.resource_id,'pbuy'),0);
       out.push({m,x,y,cell:b.ct.find(c=>+c.id===b.cells[i])?.name,amt:out1.join('/'),ratio:l.production_ratio,bratio:l.building_cost_ratio,tr,net:val-tr,cost,left:m.max_placeable_count-placed});
@@ -449,7 +455,7 @@ function diffText(b){const s=b.snap;if(!s)return '';const out=[];
   if(ch.length)out.push('在庫 '+ch.join('、'));return out.length?`前回（${s.at}）比: `+out.join(' ／ '):''}
 function aiText(mode,only){
   const brief=mode==='brief';const L=['# A.R.C. 領地まとめ【'+(brief?'概要':'詳細')+'】'+(only&&bases[only]?'「'+bases[only].name+'」':'')+'（'+new Date().toLocaleString('ja-JP')+'）'];
-  if(!brief)L.push('ルール: 稼働率=職種ごとの充足率の最小値。輸送費=施設の隣接マスまでの最安輸送コスト（毎日予算から）。資源価格は表示値/1000が1個あたり。定員超過1人10/日。');
+  if(!brief)L.push('ルール: 稼働率=職種ごとの充足率の最小値。輸送費=施設の隣接マスまでの最安輸送コスト（毎日予算から）。コンバイン=同種の完成施設が上下左右でつながった塊、代表が塊の最安値、他は高い順にk番目の元値がk×15を超えれば15,30,45…。建築候補の手取りはコンバイン込み。資源価格は表示値/1000が1個あたり。定員超過1人10/日。');
   const all=only&&bases[only]?[bases[only]]:Object.values(bases);
   if(brief){
     L.push('拠点 | 予算 | 住民 | 発展度 | 未配属 | 稼働100%未満 | イベント');
@@ -464,7 +470,8 @@ function aiText(mode,only){
   for(const b of all){
     L.push('','## '+b.name+'（'+b.char+'／'+b.terrain+'／'+b.org+'）',`Lv${b.level} 発展度${b.exp}/${b.next} 予算${fundsText(b)} 貢献度${b.contrib} 住民${b.pop}/${b.cap} データ取得${b.at}`);
     const d=diffText(b);if(d)L.push(d);
-    L.push('施設: '+b.fac.map(f=>`${f.name}(${f.x},${f.y}) 稼働${f.rate??'-'}% [${f.flows.map(p=>p.name+(p.v>0?'+':'')+p.v).join(' ')}]`+(f.rate!=null&&f.rate<100?`〈人員 ${b.coh.filter(c=>c.fid===f.id&&c.count>0).map(c=>c.name+c.count).join('・')||'なし'}／充足 ${(f.lab||[]).map(a=>a.label+(a.percent??Math.round(100*a.effective/(a.required||1)))+'%').join('・')}〉`:'')).join(' / '));
+    {const S=shipB(b);if(S){const base=S.base.reduce((x,v)=>x+v,0);L.push(`輸送費: 合計${S.total}/日${base!==S.total?`（コンバインなしなら${base}）`:''}${S.groups.length?' / コンバイン: '+S.groups.map(g=>g.members.map(i=>b.fac[i]).map(f=>`${f.name}(${f.x},${f.y})`).join('+')+` 計${g.total}`+(g.before!==g.total?`（なしなら${g.before}）`:'')).join(' / '):''}`)}}
+    L.push('施設: '+b.fac.map((f,fi)=>`${f.name}(${f.x},${f.y}) 稼働${f.rate??'-'}%${shipB(b)?.cost[fi]?' 輸送'+shipB(b).cost[fi]:''} [${f.flows.map(p=>p.name+(p.v>0?'+':'')+p.v).join(' ')}]`+(f.rate!=null&&f.rate<100?`〈人員 ${b.coh.filter(c=>c.fid===f.id&&c.count>0).map(c=>c.name+c.count).join('・')||'なし'}／充足 ${(f.lab||[]).map(a=>a.label+(a.percent??Math.round(100*a.effective/(a.required||1)))+'%').join('・')}〉`:'')).join(' / '));
     const idle=b.coh.filter(c=>c.fid==='0'&&c.count>0);L.push('未配属: '+(idle.map(c=>c.name+'×'+c.count).join('、')||'なし'));
     L.push('在庫: '+(b.res.filter(r=>r.amt>0).map(r=>r.name+r.amt).join('、')||'なし'));
     if(b.pol){const P=b.pol,r=v=>v?`${v.min}〜${v.max}`:'?';L.push(`政策: 戦略変更の無料まで${P.ct??'?'}日`+(P.inc||P.exp?` / 収支見込み（${P.last?new Date(typeof P.last==='number'&&P.last<1e12?P.last*1000:(/^\d+$/.test(P.last)?+P.last*(+P.last<1e12?1000:1):P.last)).toLocaleString('ja-JP'):'時刻不明'}の試算） 収入${r(P.inc)}・支出${r(P.exp)}`+(P.incE||P.expE?`、イベント込み 収入${r(P.incE)}・支出${r(P.expE)}`:''):'')+(P.lim!=null?` / 予想収支 今日あと${P.avail??'?'}/${P.lim}回無料${P.fcost?'（超過'+P.fcost+'）':''}`:''))}
