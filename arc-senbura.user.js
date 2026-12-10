@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.6.3
+// @version      0.7.0
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -118,6 +118,16 @@ canvas{display:block;width:100%;height:100%;border-radius:6px;cursor:crosshair;t
 #tip b{color:#fff}#tip .sub{font-size:11px}
 #hover{position:absolute;left:8px;right:8px;bottom:8px;pointer-events:none;font-size:13px;color:#fff;text-shadow:0 1px 2px #000,0 0 4px #000}
 #zoom{position:absolute;right:16px;top:16px;display:flex;flex-direction:column;gap:4px}
+#wbar{display:none}
+@media (min-width:901px){#wipeb{display:none}}
+#mapbox.wipe{position:fixed;z-index:30;background:#0f1a15;border:1px solid #35503f;border-radius:8px;box-shadow:0 4px 18px #000c;overflow:hidden}
+#mapbox.wipe #wbar{display:flex;align-items:center;gap:6px;height:32px;padding:0 6px;background:#1d3a2e;touch-action:none;cursor:move;font-size:13px;user-select:none;-webkit-user-select:none}
+#mapbox.wipe #wbar .wh{opacity:.8}#mapbox.wipe #wtitle{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#mapbox.wipe #wbar button{min-height:26px;padding:0 8px}
+#mapbox.wipe canvas{height:calc(100% - 32px);border-radius:0}
+#mapbox.wipe #zoom{top:40px;right:6px;transform:scale(.85);transform-origin:top right}
+#mapbox.wipe.ws0 #zoom{display:none}
+#mapbox.wipe #hover{display:none}
 #zoom button{width:36px;padding:0}
 aside{border-left:1px solid #2a3d33;display:grid;grid-template-rows:auto 1fr auto;min-height:0;background:#13221b}
 nav{display:flex;gap:4px;padding:6px;border-bottom:1px solid #2a3d33;flex-wrap:wrap}
@@ -148,7 +158,7 @@ details summary{cursor:pointer}
   <button id="reload" title="再読み込み">↻</button><button id="official" title="公式の領地ページを開く">公式</button><span style="position:relative"><button id="more" title="まとめのコピーなど">…</button><div id="moremenu"><div class="sub" style="padding:2px 8px">まとめをコピー（相談用テキスト）</div><button data-sum="brief">全拠点のまとめ（概要）</button><button data-sum="full">全拠点のまとめ（詳細）</button><button data-sum="one">この拠点だけ（詳細）</button><label class="sub" style="display:block;padding:4px 8px"><input type="checkbox" id="sumsw"> キャラを切り替えて予算・実績まで読む（最後に元のキャラへ戻す）</label><div class="sub" style="padding:2px 8px">押すと全拠点を読み直してから作ります。チェックなしなら読み取りのみで、操作キャラ以外の予算は前回値になります。</div></div></span><button id="close" title="閉じる（Esc）">✕</button>
   <span class="stat" id="stat"></span></header>
  <main>
-  <section id="left"><div id="mapbox"><canvas id="map"></canvas><div id="zoom"><button data-z="1.4">＋</button><button data-z="0.7">－</button><button id="home" title="司令部へ">⌂</button><button id="ship" title="輸送コストを表示">¥</button><button id="imgm" title="施設を画像で表示（特殊化した見た目も出る）">🖼</button></div><div id="hover"></div><div id="tip"></div></div></section>
+  <section id="left"><div id="mapbox"><div id="wbar"><span class="wh">≡</span><span id="wtitle">地図</span><button id="wsize" title="大きさを切り替え">⤢</button><button id="wback" title="元の位置に戻す">↩</button></div><canvas id="map"></canvas><div id="zoom"><button data-z="1.4">＋</button><button data-z="0.7">－</button><button id="home" title="司令部へ">⌂</button><button id="ship" title="輸送コストを表示">¥</button><button id="imgm" title="施設を画像で表示（特殊化した見た目も出る）">🖼</button><button id="wipeb" title="スクロールしたら地図を小窓（ワイプ）で表示（スマホ幅のとき）">▣</button></div><div id="hover"></div><div id="tip"></div></div></section>
   <aside><nav id="nav"></nav><div id="pane"></div><div id="msg"></div></aside>
  </main>
 </div>`;
@@ -235,7 +245,7 @@ function shipText(f){const r=shipOfFac(f);if(!r)return '輸送 -';return `輸送
 function shipDelta(mod){const S=ship();if(!S)return null;const list=d.facilities.map(facRow);mod(list);return shipCalc(list).total-S.total}
 function occ(){const m=new Map();for(const f of d.facilities)for(let dy=0;dy<(f.size||1);dy++)for(let dx=0;dx<(f.size||1);dx++)m.set((f.y+dy)*W()+f.x+dx,f);return m}
 function ratio(cid){const r=d.organization?.cohort_price_ratios?.find(r=>String(r.id)===String(cid));return r?r.price_ratio:100}
-function centerHQ(){const hq=d.facilities.find(f=>String(f.facility_id)==='1')||{x:W()/2,y:H()/2,size:1};const S=$('#mapbox').getBoundingClientRect().width||600;const n=view.cs?S/view.cs:28;view.cs=S/n;view.x=hq.x+(hq.size||1)/2-n/2;view.y=hq.y+(hq.size||1)/2-n/2}
+function centerHQ(){const hq=d.facilities.find(f=>String(f.facility_id)==='1')||{x:W()/2,y:H()/2,size:1};const S=cv.getBoundingClientRect().width||600;const n=view.cs?S/view.cs:28;view.cs=S/n;view.x=hq.x+(hq.size||1)/2-n/2;view.y=hq.y+(hq.size||1)/2-n/2}
 function buildOptions(x,y){
   const o=occ(),out=[];const placed={};for(const f of d.facilities)placed[f.facility_id]=(placed[f.facility_id]||0)+1;
   for(const m of d.facility_masters){
@@ -259,14 +269,26 @@ function buildOptions(x,y){
 // ---------- 地図 ----------
 const cv=$('#map');let ctx=cv.getContext('2d');
 let lastW=0;
+// スマホ幅：地図が画面外にスクロールしたらワイプ（小窓）にする。大きさ3段階・四隅に寄せられる
+let wipe=LS.get('arc-senbura-wipe',{size:1,corner:'br',enabled:false}),wipeOn=false;
+function wipeRect(){const hh=$('header').getBoundingClientRect().bottom;const k=[.5,.7,.95][wipe.size]??.7;const w=Math.floor(Math.min(innerWidth*k,(innerHeight-hh-16)*0.85,innerWidth-16));const h=w+32;
+  const c=wipe.corner||'br';return{w,h,left:c[1]==='l'?8:innerWidth-w-8,top:c[0]==='t'?hh+8:innerHeight-h-8}}
+function placeWipe(){const mb=$('#mapbox');if(!wipeOn){mb.classList.remove('wipe','ws0','ws1','ws2');mb.style.left=mb.style.top=mb.style.position='';return}
+  const r=wipeRect();mb.classList.add('wipe');['ws0','ws1','ws2'].forEach((c,i)=>mb.classList.toggle(c,i===wipe.size));Object.assign(mb.style,{width:r.w+'px',height:r.h+'px',left:r.left+'px',top:r.top+'px'})}
+function checkWipe(){const narrow=innerWidth<=900;const L=$('#left');let on=false;
+  if(narrow&&wipe.enabled&&app.classList.contains('on')){const hb=$('header').getBoundingClientRect().bottom;const lr=L.getBoundingClientRect();on=lr.bottom<hb+lr.height*0.45}
+  if(on!==wipeOn){wipeOn=on;fit()}}
 function fit(){if(!app.classList.contains('on'))return;const hh=$('header').offsetHeight,narrow=innerWidth<=900;
   const side=Math.floor(narrow?innerWidth-16:Math.max(240,Math.min(innerHeight-hh-16,innerWidth-380-16)));
-  $('main').style.gridTemplateColumns=narrow?'1fr':(side+16)+'px minmax(360px,1fr)';$('#mapbox').style.width=side+'px';$('#mapbox').style.height=side+'px';
-  const r=$('#mapbox').getBoundingClientRect();if(!r.width)return;const dpr=devicePixelRatio||1;cv.width=Math.round(r.width*dpr);cv.height=Math.round(r.height*dpr);
+  if(!narrow)wipeOn=false;
+  $('main').style.gridTemplateColumns=narrow?'1fr':(side+16)+'px minmax(360px,1fr)';
+  $('#left').style.height=narrow?(side+16)+'px':'';
+  if(wipeOn)placeWipe();else{placeWipe();$('#mapbox').style.width=side+'px';$('#mapbox').style.height=side+'px'}
+  const r=cv.getBoundingClientRect();if(!r.width)return;const dpr=devicePixelRatio||1;cv.width=Math.round(r.width*dpr);cv.height=Math.round(r.height*dpr);
   if(!view.cs)view.cs=r.width/28;else if(lastW&&lastW!==r.width)view.cs=view.cs*r.width/lastW;lastW=r.width;draw()}
 addEventListener('resize',()=>fit());new ResizeObserver(()=>fit()).observe($('header'));
 function draw(){
-  if(!d||!cv.width||!(view.cs>0)||!isFinite(view.cs))return;const dpr=devicePixelRatio||1,S=cv.width/dpr,S0=S,cs=view.cs;ctx.setTransform(dpr,0,0,dpr,0,0);
+  if(!d||!cv.width||!(view.cs>0)||!isFinite(view.cs))return;if(wipeOn){const t=sel?`地図 (${sel.x}, ${sel.y}) ${ctOf(cellT(sel.x,sel.y))?.name||''}`:'地図';if($('#wtitle').textContent!==t)$('#wtitle').textContent=t}const dpr=devicePixelRatio||1,S=cv.width/dpr,S0=S,cs=view.cs;ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.fillStyle='#000';ctx.fillRect(0,0,S,S);
   const col={};for(const c of d.cell_types)col[c.id]=c.color;
   const x0=Math.floor(view.x),y0=Math.floor(view.y),nx=Math.ceil(S/cs)+1;
@@ -321,6 +343,15 @@ cv.addEventListener('wheel',e=>{e.preventDefault();const r=cv.getBoundingClientR
 function zoomAt(k,px,py){const S=cv.getBoundingClientRect().width;const mx=view.x+px/view.cs,my=view.y+py/view.cs;view.cs=Math.max(S/W(),Math.min(80,view.cs*k));view.x=mx-px/view.cs;view.y=my-py/view.cs;draw()}
 R.querySelectorAll('[data-z]').forEach(b=>b.onclick=()=>{const S=cv.getBoundingClientRect().width;zoomAt(+b.dataset.z,S/2,S/2)});
 $('#home').onclick=()=>{if(!d)return;centerHQ();draw()};
+$('main').addEventListener('scroll',()=>checkWipe(),{passive:true});addEventListener('resize',()=>checkWipe());
+$('#wipeb').classList.toggle('on',!!wipe.enabled);$('#wipeb').onclick=()=>{wipe.enabled=!wipe.enabled;LS.set('arc-senbura-wipe',wipe);$('#wipeb').classList.toggle('on',wipe.enabled);msg(wipe.enabled?'ワイプ表示オン：下にスクロールすると地図が小窓になります（≡で隅へ移動、⤢で大きさ、↩で戻る）':'ワイプ表示オフ');checkWipe()};
+$('#wsize').onclick=e=>{e.stopPropagation();wipe.size=(wipe.size+1)%3;LS.set('arc-senbura-wipe',wipe);fit()};
+$('#wback').onclick=e=>{e.stopPropagation();$('main').scrollTo({top:0,behavior:'smooth'})};
+{let wd=null;const bar=$('#wbar');
+  bar.addEventListener('pointerdown',e=>{if(e.target.closest('button'))return;const mb=$('#mapbox').getBoundingClientRect();wd={dx:e.clientX-mb.left,dy:e.clientY-mb.top};bar.setPointerCapture(e.pointerId)});
+  bar.addEventListener('pointermove',e=>{if(!wd)return;const mb=$('#mapbox');mb.style.left=(e.clientX-wd.dx)+'px';mb.style.top=(e.clientY-wd.dy)+'px'});
+  const end=e=>{if(!wd)return;wd=null;const r=$('#mapbox').getBoundingClientRect();const cx=r.left+r.width/2,cy=r.top+r.height/2;wipe.corner=(cy<innerHeight/2?'t':'b')+(cx<innerWidth/2?'l':'r');LS.set('arc-senbura-wipe',wipe);placeWipe()};
+  bar.addEventListener('pointerup',end);bar.addEventListener('pointercancel',end)}
 $('#imgm').classList.toggle('on',imgMode);$('#imgm').onclick=()=>{imgMode=!imgMode;LS.set('arc-senbura-imgmode',imgMode);$('#imgm').classList.toggle('on',imgMode);draw()};
 $('#ship').onclick=()=>{showShip=!showShip;$('#ship').classList.toggle('on',showShip);draw()};
 
