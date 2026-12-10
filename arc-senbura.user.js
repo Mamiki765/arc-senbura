@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.7.0
+// @version      0.7.1
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -343,10 +343,10 @@ cv.addEventListener('wheel',e=>{e.preventDefault();const r=cv.getBoundingClientR
 function zoomAt(k,px,py){const S=cv.getBoundingClientRect().width;const mx=view.x+px/view.cs,my=view.y+py/view.cs;view.cs=Math.max(S/W(),Math.min(80,view.cs*k));view.x=mx-px/view.cs;view.y=my-py/view.cs;draw()}
 R.querySelectorAll('[data-z]').forEach(b=>b.onclick=()=>{const S=cv.getBoundingClientRect().width;zoomAt(+b.dataset.z,S/2,S/2)});
 $('#home').onclick=()=>{if(!d)return;centerHQ();draw()};
-$('main').addEventListener('scroll',()=>checkWipe(),{passive:true});addEventListener('resize',()=>checkWipe());
+R.addEventListener('scroll',()=>checkWipe(),{capture:true,passive:true});addEventListener('scroll',()=>checkWipe(),{passive:true});R.addEventListener('touchmove',()=>checkWipe(),{passive:true});addEventListener('resize',()=>checkWipe());
 $('#wipeb').classList.toggle('on',!!wipe.enabled);$('#wipeb').onclick=()=>{wipe.enabled=!wipe.enabled;LS.set('arc-senbura-wipe',wipe);$('#wipeb').classList.toggle('on',wipe.enabled);msg(wipe.enabled?'ワイプ表示オン：下にスクロールすると地図が小窓になります（≡で隅へ移動、⤢で大きさ、↩で戻る）':'ワイプ表示オフ');checkWipe()};
 $('#wsize').onclick=e=>{e.stopPropagation();wipe.size=(wipe.size+1)%3;LS.set('arc-senbura-wipe',wipe);fit()};
-$('#wback').onclick=e=>{e.stopPropagation();$('main').scrollTo({top:0,behavior:'smooth'})};
+$('#wback').onclick=e=>{e.stopPropagation();$('main').scrollTo({top:0,behavior:'smooth'});$('#left').scrollIntoView({block:'start',behavior:'smooth'})};
 {let wd=null;const bar=$('#wbar');
   bar.addEventListener('pointerdown',e=>{if(e.target.closest('button'))return;const mb=$('#mapbox').getBoundingClientRect();wd={dx:e.clientX-mb.left,dy:e.clientY-mb.top};bar.setPointerCapture(e.pointerId)});
   bar.addEventListener('pointermove',e=>{if(!wd)return;const mb=$('#mapbox');mb.style.left=(e.clientX-wd.dx)+'px';mb.style.top=(e.clientY-wd.dy)+'px'});
