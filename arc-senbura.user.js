@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.7.2
+// @version      0.7.3
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -27,7 +27,7 @@ const DQ=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){
  character{character_id name} organization{name cohort_price_ratios{id price_ratio}}
  terrain{name map_width map_height map_cells}
  cell_types{id name color shipping_cost develop_costs{to_cell_type_id cost}}
- facility_masters{id name category_id size prerequisite_area_level max_placeable_count max_count_in_account account_placed_count can_destroy base_build_cost base_destroy_cost gain_exp base_population_capacity effect_text required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio} allowed_cell_type_ids remodel_target_ids can_buy}
+ facility_masters{id name move_cost category_id size prerequisite_area_level max_placeable_count max_count_in_account account_placed_count can_destroy base_build_cost base_destroy_cost gain_exp base_population_capacity effect_text required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio} allowed_cell_type_ids remodel_target_ids can_buy}
  facility_categories{id name}
  facilities{id facility_id name x y size level is_building shipping_active days_until_removable image_url tile_id tile_source_type is_specializing
    cohorts{id cohort_id specialization_id name count facility_id aptitude aptitudes{aptitude label value}}
@@ -49,6 +49,7 @@ const changeChar=cid=>{charDirty=true;return gql0(cid).then(r=>{addMyChar(cid);r
 const gql0=cid=>gql('updateLastActiveCharacter','mutation updateLastActiveCharacter($character_id: String!) {\n  rev2ChangeCharacter(character_id: $character_id)\n}',{character_id:cid});
 const M={
   bulkBuild:data=>gql('Rev2BulkBuildTerritoryFacilities','mutation Rev2BulkBuildTerritoryFacilities($data: Rev2BulkBuildTerritoryFacilitiesInput!) { rev2BulkBuildTerritoryFacilities(data: $data) { message level_up_message built_count reserved_count } }',{data}).then(d=>{const r=d.rev2BulkBuildTerritoryFacilities;return [r.message,r.level_up_message].filter(Boolean).join(' ')}),
+  move:data=>gql('Rev2MoveTerritoryFacility','mutation Rev2MoveTerritoryFacility($data: Rev2MoveTerritoryFacilityInput!) { rev2MoveTerritoryFacility(data: $data) }',{data}).then(d=>d.rev2MoveTerritoryFacility),
   destroy:data=>gql('Rev2DestroyTerritoryFacility','mutation Rev2DestroyTerritoryFacility($data: Rev2DestroyTerritoryFacilityInput!) { rev2DestroyTerritoryFacility(data: $data) { message level_change_message } }',{data}).then(d=>{const r=d.rev2DestroyTerritoryFacility;return [r.message,r.level_change_message].filter(Boolean).join(' ')}),
   develop:data=>gql('Rev2DevelopTerritoryCell','mutation Rev2DevelopTerritoryCell($data: Rev2DevelopTerritoryCellInput!) { rev2DevelopTerritoryCell(data: $data) }',{data}).then(d=>d.rev2DevelopTerritoryCell),
   assign:data=>gql('Rev2AssignTerritoryFacilityCohorts','mutation Rev2AssignTerritoryFacilityCohorts($data: Rev2AssignTerritoryFacilityCohortsInput!) { rev2AssignTerritoryFacilityCohorts(data: $data) }',{data}).then(d=>d.rev2AssignTerritoryFacilityCohorts),
@@ -246,6 +247,28 @@ function shipDelta(mod){const S=ship();if(!S)return null;const list=d.facilities
 function occ(){const m=new Map();for(const f of d.facilities)for(let dy=0;dy<(f.size||1);dy++)for(let dx=0;dx<(f.size||1);dx++)m.set((f.y+dy)*W()+f.x+dx,f);return m}
 function ratio(cid){const r=d.organization?.cohort_price_ratios?.find(r=>String(r.id)===String(cid));return r?r.price_ratio:100}
 function centerHQ(){const hq=d.facilities.find(f=>String(f.facility_id)==='1')||{x:W()/2,y:H()/2,size:1};const S=cv.getBoundingClientRect().width||600;const n=view.cs?S/view.cs:28;view.cs=S/n;view.x=hq.x+(hq.size||1)/2-n/2;view.y=hq.y+(hq.size||1)/2-n/2}
+// 移設：f を (x,y) に動かせるか（自分のいるマスは空きとみなす）
+let moveMode=null;
+function moveCheck(f,x,y){const m=fmOf(f.facility_id),s=f.size||1,o=occ();let cond=null;
+  if(x===f.x&&y===f.y)return {ok:false,why:'今の場所です'};
+  for(let dy=0;dy<s;dy++)for(let dx=0;dx<s;dx++){const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W()||Y>=H())return {ok:false,why:'地図の外です'};
+    const g=o.get(Y*W()+X);if(g&&g!==f)return {ok:false,why:'ほかの施設があります'};
+    const ct=String(cellT(X,Y));if(m?.allowed_cell_type_ids&&!m.allowed_cell_type_ids.map(String).includes(ct))return {ok:false,why:(ctOf(ct)?.name||'この地形')+'には置けません'};
+    const lc=m?.location_conditions?.find(l=>String(l.cell_type_id)===ct);if(lc&&!lc.acceptable)return {ok:false,why:(ctOf(ct)?.name||'この地形')+'には置けません'};if(dx===0&&dy===0)cond=lc}
+  return {ok:true,cond}}
+function startMove(f){moveMode={id:String(f.id)};msg(`「${f.name}」(${f.x},${f.y}) の移設先を地図でクリックしてください。置ける場所は緑色です（その施設をもう一度押すか Esc でやめる）。`);draw()}
+function moveClick(c){const f=d.facilities.find(g=>String(g.id)===moveMode.id);if(!f){moveMode=null;draw();return}
+  if(c.x>=f.x&&c.y>=f.y&&c.x<f.x+(f.size||1)&&c.y<f.y+(f.size||1)){moveMode=null;msg('移設をやめました');draw();return}
+  const r=moveCheck(f,c.x,c.y);if(!r.ok){msg(`(${c.x},${c.y}) には移せません：${r.why}（Escでやめる）`,1);return}
+  const m=fmOf(f.facility_id),cost=m?.move_cost??null,old=(m?.location_conditions||[]).find(l=>String(l.cell_type_id)===String(cellT(f.x,f.y)));
+  const sd=shipDelta(l=>{const z=l.find(z=>z.key===String(f.id));if(z){z.x=c.x;z.y=c.y}});
+  const pr0=old?.production_ratio??100,pr1=r.cond?.production_ratio??100;
+  const lines=[`(${f.x},${f.y}) ${ctOf(cellT(f.x,f.y))?.name||''} → (${c.x},${c.y}) ${ctOf(cellT(c.x,c.y))?.name||''}`,
+    cost!=null?`移設費 予算 ${fmt(cost)}`:'移設費 不明',
+    sd!=null?`輸送費 ${sd>=0?'+':''}${fmt(sd)}/日`:'',
+    (m?.production_materials||[]).length&&pr0!==pr1?`生産倍率 ×${pr0/100} → ×${pr1/100}`:''].filter(Boolean).join('\n');
+  if(!isHidden()&&cost!=null&&cost>d.funds){msg('予算が足りません（移設費 '+fmt(cost)+'）',1);return}
+  ask(`${d.name}\n「${f.name}」を移設します。\n${lines}\n\nよろしいですか？`).then(ok=>{if(!ok)return;moveMode=null;sel={x:c.x,y:c.y};act('移設',async()=>{const r=await M.move({facility_id:String(f.id),x:c.x,y:c.y});return typeof r==='string'?r:'移設しました'})})}
 function buildOptions(x,y){
   const o=occ(),out=[];const placed={};for(const f of d.facilities)placed[f.facility_id]=(placed[f.facility_id]||0)+1;
   for(const m of d.facility_masters){
@@ -311,6 +334,9 @@ function draw(){
       if(!g.cells.has(c-w)||y===0){ctx.moveTo(X,Y);ctx.lineTo(X+cs,Y)}if(!g.cells.has(c+w)){ctx.moveTo(X,Y+cs);ctx.lineTo(X+cs,Y+cs)}if(x===0||!g.cells.has(c-1)){ctx.moveTo(X,Y);ctx.lineTo(X,Y+cs)}if(x===w-1||!g.cells.has(c+1)){ctx.moveTo(X+cs,Y);ctx.lineTo(X+cs,Y+cs)}}
     ctx.stroke()}}
   for(const e of d.events||[]){if(!e.has_location||e.x==null)continue;const X=(e.x-view.x+.5)*cs,Y=(e.y-view.y+.5)*cs;ctx.fillStyle=e.importance==='WARNING'?'#ff3b30':'#ffcc00';ctx.beginPath();ctx.moveTo(X,Y-cs*.45);ctx.lineTo(X+cs*.35,Y);ctx.lineTo(X,Y+cs*.45);ctx.lineTo(X-cs*.35,Y);ctx.fill();ctx.strokeStyle='#000';ctx.lineWidth=1;ctx.stroke()}
+  if(moveMode){const f=d.facilities.find(g=>String(g.id)===moveMode.id);if(f){const n=Math.ceil(S/cs)+1,x0=Math.floor(view.x),y0=Math.floor(view.y);ctx.fillStyle='rgba(60,220,120,.38)';
+    for(let y=y0;y<y0+n;y++)for(let x=x0;x<x0+n;x++){if(moveCheck(f,x,y).ok)ctx.fillRect((x-view.x)*cs,(y-view.y)*cs,cs,cs)}
+    ctx.strokeStyle='#ffcc00';ctx.lineWidth=3;ctx.setLineDash([6,4]);ctx.strokeRect((f.x-view.x)*cs,(f.y-view.y)*cs,(f.size||1)*cs,(f.size||1)*cs);ctx.setLineDash([])}}
   if(sel){ctx.strokeStyle='#00e5ff';ctx.lineWidth=3;const f=occ().get(sel.y*W()+sel.x);const s=f?(f.size||1):1,x=f?f.x:sel.x,y=f?f.y:sel.y;ctx.strokeRect((x-view.x)*cs,(y-view.y)*cs,s*cs,s*cs)}
 }
 function cellAt(ev){const r=cv.getBoundingClientRect();return{x:Math.floor(view.x+(ev.clientX-r.left)/view.cs),y:Math.floor(view.y+(ev.clientY-r.top)/view.cs)}}
@@ -338,7 +364,7 @@ function showTip(e,c,f,ev){const tp=$('#tip');if(drag&&drag.moved){tp.style.disp
   else{const lc=(d.facility_masters||[]).length;h+=`<div class="sub">空き地</div>`}
   if(ev)h+=`<div style="margin-top:3px">${ev.importance==='WARNING'?'⚠':'◆'} <b>${esc(ev.name)}</b> 残り${ev.remain_turn}日<div class="sub">${esc(ev.cost_summary||'')}</div></div>`;
   tp.innerHTML=h;tp.style.display='block';const box=$('#mapbox').getBoundingClientRect();let x=e.clientX-box.left+14,y=e.clientY-box.top+14;const w=tp.offsetWidth,hh=tp.offsetHeight;if(x+w>box.width)x=e.clientX-box.left-w-10;if(y+hh>box.height)y=e.clientY-box.top-hh-10;tp.style.left=Math.max(0,x)+'px';tp.style.top=Math.max(0,y)+'px'}
-cv.addEventListener('pointerup',e=>{if(drag&&!drag.moved&&d){const c=cellAt(e);if(c.x>=0&&c.y>=0&&c.x<W()&&c.y<H()){sel=c;tab='cell';renderSide();draw()}}drag=null});
+cv.addEventListener('pointerup',e=>{if(drag&&!drag.moved&&d){const c=cellAt(e);if(moveMode){moveClick(c);drag=null;return}if(c.x>=0&&c.y>=0&&c.x<W()&&c.y<H()){sel=c;tab='cell';renderSide();draw()}}drag=null});
 cv.addEventListener('wheel',e=>{e.preventDefault();const r=cv.getBoundingClientRect(),px=(e.clientX-r.left),py=(e.clientY-r.top);const k=e.deltaY<0?1.15:1/1.15;zoomAt(k,px,py)},{passive:false});
 function zoomAt(k,px,py){const S=cv.getBoundingClientRect().width;const mx=view.x+px/view.cs,my=view.y+py/view.cs;view.cs=Math.max(S/W(),Math.min(80,view.cs*k));view.x=mx-px/view.cs;view.y=my-py/view.cs;draw()}
 R.querySelectorAll('[data-z]').forEach(b=>b.onclick=()=>{const S=cv.getBoundingClientRect().width;zoomAt(+b.dataset.z,S/2,S/2)});
@@ -378,7 +404,7 @@ $('#close').onclick=()=>{app.classList.remove('on');document.documentElement.sty
   // 専ブラで操作キャラを切り替えた場合、公式ページは古いキャラのままなので読み直す
   if(charDirty){charDirty=false;const url=cur?'/territory/'+cur:location.pathname;if(location.pathname===url)location.reload();else location.assign(url)}};
 $('#open').onclick=openApp;
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&app.classList.contains('on'))$('#close').click();if(e.altKey&&(e.key==='a'||e.key==='A'))openApp()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&moveMode){moveMode=null;msg('移設をやめました');draw();return}if(e.key==='Escape'&&app.classList.contains('on'))$('#close').click();if(e.altKey&&(e.key==='a'||e.key==='A'))openApp()});
 // 後ろの公式ページも同じ拠点へ（SPA遷移。できなければ再読込して専ブラを開き直す）
 function followPage(){if(!cur)return;const url='/territory/'+cur;if(location.pathname===url)return;
   const r=window.next&&window.next.router;
@@ -626,6 +652,8 @@ function paneFacility(f){
       act('人員配置',()=>M.assign({facility_id:String(f.id),lines}))});});
   }
   if(String(f.facility_id)!=='1')h+=remodelSection(f,fm);
+  h+=`<h3>移設</h3><button data-move>地図で移設先を選ぶ${fm.move_cost!=null?'（予算 '+fmt(fm.move_cost)+'）':''}</button>${String(f.facility_id)==='1'?' <span class="bad sub">司令部を動かすと全施設の輸送費が変わります</span>':''}`;
+  on('[data-move]',b=>b.onclick=()=>startMove(f));
   if(fm.can_destroy!==false&&String(f.facility_id)!=='1'){
     const wait=f.days_until_removable>0;
     h+=`<h3>撤去</h3><button class="ng" data-destroy ${wait?'disabled':''}>撤去する${fm.base_destroy_cost?'（'+fmt(fm.base_destroy_cost)+'）':''}</button>${wait?` <span class="sub">あと${f.days_until_removable}日は撤去できません</span>`:''}`;
