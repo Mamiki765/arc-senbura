@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.7.3
+// @version      0.8.0
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -35,12 +35,14 @@ const DQ=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){
    labor{operating_rate aptitudes{aptitude label required effective percent}}
    production_flows{resource_id name amount computed}
    building_materials{resource_id name required_amount paid_amount}}
- cohorts{id cohort_id specialization_id facility_id aptitude name count can_recruit can_dismiss recruit_cost dismiss_cost aptitudes{aptitude label value}}
+ cohorts{id cohort_id specialization_id facility_id aptitude name count hungry_count thirsty_count fatigued_count weakened_count can_recruit can_dismiss recruit_cost dismiss_cost aptitudes{aptitude label value}}
  resources{id resource_id specialization_id name amount can_buy market_price buy_rate sell_rate policy_buy_rate policy_sell_rate}
  events{id name story_text effect_text remain_turn x y has_location importance can_resolve_self can_resolve_other help_requested cost_summary locks_facility}
  shipping_cost_map max_shipping_cost
  support_npc{selected{id name description effect_text effect_range production_materials{resource_id name amount}} candidates{id name description effect_text effect_range production_materials{resource_id name amount}} house{facility_instance_id x y} can_change change_unavailable_reason next_changeable_tick}
- policy{strategy_change_cost strategy_free_tick days_until_strategy_free strategy_free_period_days strategy_change_grace_days_remaining strategies{id name is_active resource_settings{resource_id auto_sell max_unsellable limit_sell_order auto_buy max_buyable limit_buy_order}} resource_masters{id name current_amount}}
+ policy{strategy_change_cost strategy_free_tick days_until_strategy_free strategy_free_period_days strategy_change_grace_days_remaining strategies{id name is_active resource_settings{resource_id auto_sell max_unsellable limit_sell_order auto_buy max_buyable limit_buy_order}} resource_masters{id name current_amount}
+   ration{level population food_unit_price water_unit_price items{resource_id name ration_type is_risky display_order recommended_rank base_price market_price buy_rate resource_amount store_amount keep_amount eat_from_resources} funds food_debt water_debt food_leftover water_leftover food_risky_leftover water_risky_leftover}
+   expected_ration{food_short water_short food_compensated water_compensated hungry thirsty fatigue risk_persons risk_probability} expected_ration_with_events{food_short water_short food_compensated water_compensated hungry thirsty fatigue risk_persons risk_probability}}
  achievement_completion{cleared total cleared_hidden} pending_achievement_clears{id achievement_id name condition_text reward_text clear_comment rank}}}`;
 const remodelImpact=(facility_id,to)=>gql('GetTerritoryFacilityRemodelImpact','query GetTerritoryFacilityRemodelImpact($facility_id: ID!, $to_facility_master_id: ID!){rev2GetTerritoryFacilityRemodelImpact(facility_id:$facility_id,to_facility_master_id:$to_facility_master_id){is_special_route production_deltas{resource_id name before after delta} affect_changes{facility_id facility_name item_key item_label before after} costs{resource_id name required owned is_funds can_buy} exp_before exp_after level_before level_after population_capacity_before population_capacity_after resident_count}}',{facility_id:String(facility_id),to_facility_master_id:String(to)}).then(d=>d.rev2GetTerritoryFacilityRemodelImpact);
 const fetchDetail=id=>gql('GetTerritoryDetail',DQ,{id:String(id)}).then(d=>d.rev2GetTerritoryDetail);
@@ -395,6 +397,8 @@ R.querySelectorAll('[data-tab]').forEach(b=>b.oncontextmenu=e=>{e.preventDefault
   const ta=R.querySelector('#tmpAdd');if(ta)ta.onclick=()=>{if(cur&&!ids.includes(cur)){ids.push(cur);LS.set('arc-board-ids',ids)}renderTabs()};
   $('#addTab').onclick=()=>{ask('拠点番号（/territory/○○ の数字。いくつか入れるときは空白やカンマで区切る）',{input:''}).then(v=>{const ns=(String(v||'').match(/\d+/g)||[]).map(n=>String(+n));let add=0;for(const n of ns)if(!ids.includes(n)){ids.push(n);add++}if(add){LS.set('arc-board-ids',ids);renderTabs()}});};
   if(d){$('#stat').innerHTML=`${esc(d.name)}（${esc(d.character?.name)}）　Lv<b>${d.level}</b> ${fmt(d.exp)}/${fmt(d.next_level_required_exp)}　予算 <b class="${isHidden()?'bad':''}">${isHidden()?'非表示':fmt(d.funds)}</b>　住民 <b>${fmt(d.population)}/${fmt(d.housing_capacity)}</b>${d.pending_achievement_clears?.length?`　<button id="achNew" class="go" style="min-height:24px;padding:0 8px">★未読実績 ${d.pending_achievement_clears.length}</button>`:''}`;const an=R.querySelector('#achNew');if(an)an.onclick=()=>{tab='ach';renderSide()}
+    const rs=rationSum();if(rs){const b=(k,ic)=>{const x=rs[k];if(!x)return '';const cls=x.days!=null&&x.days<3?'bad':x.days!=null&&x.days<7?'':'good';return `<span class="${cls}" title="${k==='WATER'?'水':'食料'}：在庫${fmt(x.stock)}人分・1日 必要${fmt(x.need)}/生産${fmt(x.supply)}人分">${ic}${x.days==null?'∞':x.days.toFixed(1)+'日'}</span>`};
+      $('#stat').insertAdjacentHTML('beforeend',`　<button id="ratBadge" style="min-height:24px;padding:0 8px">${b('WATER','💧')} ${b('FOOD','🍞')}</button>`);R.querySelector('#ratBadge').onclick=()=>{tab='ration';renderSide()}}
     const en=LS.get(ENDK,0);if(en){$('#stat').insertAdjacentHTML('beforeend',`　<button id="evEnd" class="go" style="min-height:24px;padding:0 8px">📜終わったイベント ${en}</button>`);R.querySelector('#evEnd').onclick=()=>{LS.set(ENDK,0);tab='ev';showLog=1;renderAll()}}}
 }
 $('#auto').checked=autoSwitch;$('#auto').onchange=e=>{autoSwitch=e.target.checked;LS.set('arc-senbura-autoswitch',autoSwitch)};
@@ -575,13 +579,13 @@ $('#copybox').querySelector('[data-cbcopy]').onclick=async e=>{const b=e.current
   b.textContent=ok?'コピーしました':'Ctrl+Cでコピーしてください';if(ok)msg('まとめをコピーしました（'+ta.value.length.toLocaleString()+'文字）');setTimeout(()=>b.textContent='コピー',2000)};
 
 // ---------- 右パネル ----------
-const TABS=[['cell','マス'],['people','人材'],['res','資源'],['ev','イベント'],['pol','自動売買'],['npc','NPC'],['ach','実績'],['list','施設一覧']];
+const TABS=[['cell','マス'],['people','人材'],['res','資源'],['ev','イベント'],['ration','配給'],['pol','自動売買'],['npc','NPC'],['ach','実績'],['list','施設一覧']];
 function renderAll(){renderTabs();renderSide();draw()}
 function renderSide(){
   $('#nav').innerHTML=TABS.map(([k,l])=>`<button data-nav="${k}" class="${tab===k?'on':''}">${l}${k==='ev'&&d?.events?.length?' '+d.events.length:''}${k==='ach'&&d?.pending_achievement_clears?.length?' <b class="good">★'+d.pending_achievement_clears.length+'</b>':''}</button>`).join('');
   R.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{tab=b.dataset.nav;renderSide()});
   const p=$('#pane');if(!d){p.innerHTML='<p class="sub">拠点を選んでください。</p>';return}
-  p.innerHTML=({cell:paneCell,people:panePeople,res:paneRes,ev:paneEv,pol:panePol,npc:paneNpc,ach:paneAch,list:paneList}[tab])();
+  p.innerHTML=({cell:paneCell,people:panePeople,res:paneRes,ev:paneEv,ration:paneRation,pol:panePol,npc:paneNpc,ach:paneAch,list:paneList}[tab])();
   bindPane();
 }
 const binds=[];function on(sel,fn){binds.push([sel,fn])}
@@ -858,6 +862,54 @@ let pol=null; // {for, sid, name, rs, onlyOn}
 function polState(){const P=d.policy;const key=cur+':'+d.__ts;
   if(!pol||pol.for!==cur){const a=P.strategies.find(s=>s.is_active);pol={for:cur,sid:a?a.id:'none',name:a?.name||'',rs:normRS(a?.resource_settings),onlyOn:false}}
   return pol}
+// ---------- 配給（人口の食料・水の消費。/page/updates/111） ----------
+M.ration=data=>gql('Rev2UpdateTerritoryRationSettings','mutation Rev2UpdateTerritoryRationSettings($data: Rev2UpdateTerritoryRationSettingsInput!) {\n  rev2UpdateTerritoryRationSettings(data: $data)\n}',{data}).then(x=>x.rev2UpdateTerritoryRationSettings);
+let rat=null;
+function ratDraft(){const R0=d.policy?.ration;if(!R0)return null;const key=cur+':'+d.__ts;
+  if(!rat||rat.key!==key)rat={key,items:[...R0.items].sort((a,b)=>(a.display_order??0)-(b.display_order??0)).map(i=>({...i}))};return rat}
+// 資源の1日の増減（施設の生産・消費の合計）
+function netProd(rid){let n=0;for(const f of d.facilities||[]){if(f.is_building)continue;for(const p of f.production_flows||[])if(String(p.resource_id)===String(rid))n+=(p.computed??p.amount)||0}return n}
+// 種類ごと：在庫（人分）、1日に必要な人分、1日に入ってくる人分、何日もつか（リスクありは除く）
+function rationCalc(items,R0){const out={};
+  for(const k of ['FOOD','WATER']){const up=k==='FOOD'?R0.food_unit_price:R0.water_unit_price;if(!(up>0))continue;
+    const need=(R0.population+(k==='FOOD'?R0.food_debt:R0.water_debt||0))*Math.max(1,R0.level||1);
+    let stock=0,supply=0,risky=0;
+    for(const i of items.filter(i=>i.ration_type===k)){const per=(i.base_price||0)/up;const usable=(i.store_amount||0)+(i.eat_from_resources?(i.resource_amount||0):0);
+      const pr=netProd(i.resource_id);const feeds=i.eat_from_resources||(i.keep_amount||0)>0;
+      if(i.is_risky){risky+=usable*per;continue}
+      stock+=usable*per;if(feeds&&pr>0)supply+=pr*per}
+    const lo=(k==='FOOD'?R0.food_leftover:R0.water_leftover)||0;stock+=lo;
+    const gap=need-supply;out[k]={need,supply,stock,risky,unit:up,days:gap>0?stock/gap:null,perDayFunds:gap>0?gap*up:0}}
+  return out}
+function rationSum(){const R0=d?.policy?.ration;if(!R0)return null;return rationCalc(R0.items,R0)}
+function paneRation(){
+  const R0=d.policy?.ration;if(!R0)return '<p class="bad">操作キャラではないので配給が見えません。↻（タブでキャラも切替をオン）で読み直してください。</p>'+ratPeople();
+  const dr=ratDraft(),c=rationCalc(dr.items,R0),E=d.policy.expected_ration,E2=d.policy.expected_ration_with_events;
+  const dirty=JSON.stringify(dr.items.map(i=>[i.keep_amount,i.eat_from_resources]))!==JSON.stringify([...R0.items].sort((a,b)=>(a.display_order??0)-(b.display_order??0)).map(i=>[i.keep_amount,i.eat_from_resources]));
+  const pct=v=>v==null?'-':Math.round(v*100)+'%';
+  let h=`<h3>配給</h3><div class="card"><div>住民 <b>${fmt(R0.population)}</b>人・発展Lv${R0.level}（1人1日 ${R0.level}人分）　予算 ${fmt(R0.funds)}</div>`;
+  for(const [k,lab,ic] of [['WATER','水','💧'],['FOOD','食料','🍞']]){const x=c[k];if(!x)continue;
+    h+=`<div style="margin-top:4px">${ic}<b>${lab}</b>：在庫 <b>${fmt(x.stock)}</b>人分 ／ 1日 必要 ${fmt(x.need)}・生産 ${fmt(x.supply)} → ${x.days==null?'<b class="good">毎日まかなえる</b>':`<b class="${x.days<3?'bad':''}">あと約${x.days.toFixed(1)}日</b>（尽きたら予算で補填、目安 約${fmt(x.perDayFunds)}/日）`}${x.risky?`<span class="sub">　リスクあり ${fmt(x.risky)}人分</span>`:''}</div>`}
+  h+=`<div class="sub" style="margin-top:4px">※日数は専ブラの概算（食料庫＋「所有資源から消費」がオンの在庫÷（必要−毎日の生産）。リスクありは除く）。正確な今日の分は下の公式の見込み。</div></div>`;
+  const ex=(e,t)=>e?`<div class="card"><b>${t}</b><div>水：不足 ${fmt(e.water_short)}・予算で補填 ${fmt(e.water_compensated)}　食料：不足 ${fmt(e.food_short)}・予算で補填 ${fmt(e.food_compensated)}</div><div class="${(e.hungry||e.thirsty||e.fatigue)?'bad':'sub'}">空腹 ${fmt(e.hungry)}・渇き ${fmt(e.thirsty)}・疲弊 ${fmt(e.fatigue)}　リスクのある物 ${fmt(e.risk_persons)}人分・病気の確率 ${pct(e.risk_probability)}</div></div>`:'';
+  h+=ex(E,'今日の見込み（公式の計算）')+(E2&&JSON.stringify(E2)!==JSON.stringify(E)?ex(E2,'イベント込みの見込み'):'');
+  for(const [k,lab] of [['WATER','水'],['FOOD','食料']]){const its=dr.items.filter(i=>i.ration_type===k);if(!its.length)continue;const up=k==='FOOD'?R0.food_unit_price:R0.water_unit_price;
+    h+=`<h3>${lab}</h3><table><tr><th>資源</th><th>1個</th><th>食料庫</th><th>所有</th><th>生産/日</th><th>維持在庫量</th><th>所有資源から消費</th></tr>${its.map(i=>{const j=dr.items.indexOf(i),pr=netProd(i.resource_id);return `<tr><td>${esc(i.name)}${i.is_risky?' <span class="bad sub">リスク</span>':''}</td><td class="sub">${up>0?(Math.round(i.base_price/up*10)/10)+'人分':'-'}</td><td>${fmt(i.store_amount)}</td><td>${fmt(i.resource_amount)}</td><td class="${pr<0?'bad':'sub'}">${pr?(pr>0?'+':'')+fmt(pr):''}</td><td><input type="number" min="0" style="width:72px" data-rkeep="${j}" value="${i.keep_amount}"></td><td style="text-align:center"><input type="checkbox" data-reat="${j}" ${i.eat_from_resources?'checked':''}></td></tr>`}).join('')}</table>`}
+  h+=`<div class="sub">食料庫：毎日の配給のあと、所有資源から維持在庫量まで補充（食料庫の分は売買・建設に使えません）。足りないときは「所有資源から消費」をオンにした物を割安な順に、次にリスクのある物、最後は予算で補填。</div>
+  <div class="row" style="gap:6px;margin-top:6px"><button data-rreset ${dirty?'':'disabled'}>元に戻す</button><button data-rsave="0" ${dirty?'':'disabled'}>設定だけ保存</button><button class="go" data-rsave="1">保存して食料庫を合わせる</button></div>`;
+  h+=ratPeople();
+  on('[data-rkeep]',el=>el.onchange=()=>{dr.items[+el.dataset.rkeep].keep_amount=Math.max(0,Math.floor(+el.value||0));renderSide()});
+  on('[data-reat]',el=>el.onchange=()=>{dr.items[+el.dataset.reat].eat_from_resources=el.checked;renderSide()});
+  on('[data-rreset]',b=>b.onclick=()=>{rat=null;renderSide()});
+  on('[data-rsave]',b=>b.onclick=()=>{const adj=b.dataset.rsave==='1';
+    const mv=dr.items.filter(i=>i.keep_amount!==i.store_amount).map(i=>{const want=i.keep_amount-i.store_amount;const can=want>0?Math.min(want,Math.max(0,i.resource_amount)):want;return `・${i.name} 食料庫 ${fmt(i.store_amount)}→${fmt(i.store_amount+can)}${want>0&&can<want?'（所有が足りず'+fmt(want-can)+'不足）':''}`});
+    const ch=dr.items.filter((i,n)=>{const o=R0.items.find(z=>z.resource_id===i.resource_id);return o&&(o.keep_amount!==i.keep_amount||o.eat_from_resources!==i.eat_from_resources)}).map(i=>`・${i.name}：維持在庫量 ${fmt(i.keep_amount)}・所有資源から消費 ${i.eat_from_resources?'オン':'オフ'}`);
+    ask(`${d.name}\n配給の設定を保存します。\n${ch.join('\n')||'（設定の変更なし）'}${adj?'\n\n食料庫を維持在庫量に合わせます（所有資源との出し入れ）:\n'+(mv.join('\n')||'（動かす物なし）'):''}\n\n予算は使いません（出し入れだけ）。よろしいですか？`).then(ok=>{if(!ok)return;
+      act('配給の設定',async()=>{const r=await M.ration({territory_id:cur,adjust_store:adj,items:dr.items.map(i=>({resource_id:String(i.resource_id),keep_amount:i.keep_amount,eat_from_resources:i.eat_from_resources}))});rat=null;return typeof r==='string'?r:'保存しました'})})});
+  return h}
+function ratPeople(){const cs=(d.cohorts||[]);const sum=k=>cs.reduce((a,c)=>a+(c[k]||0),0);const H=sum('hungry_count'),T=sum('thirsty_count'),F=sum('fatigued_count'),W2=sum('weakened_count');
+  if(!(H||T||F||W2))return '<p class="sub">空腹・渇き・疲弊・衰弱の人はいません。</p>';
+  return `<div class="card bad">空腹 ${H}・渇き ${T}・疲弊 ${F}・衰弱 ${W2}<div class="sub">${cs.filter(c=>c.hungry_count||c.thirsty_count||c.fatigued_count||c.weakened_count).map(c=>esc(c.name)+(c.facility_id&&String(c.facility_id)!=='0'?'（配属）':'')+' '+[c.hungry_count&&'空腹'+c.hungry_count,c.thirsty_count&&'渇き'+c.thirsty_count,c.fatigued_count&&'疲弊'+c.fatigued_count,c.weakened_count&&'衰弱'+c.weakened_count].filter(Boolean).join('・')).join('、')}</div></div>`}
 function panePol(){
   const P=d.policy;if(!P)return '<p class="bad">操作キャラではないので自動売買の設定が見えません。↻（タブでキャラも切替をオン）で読み直してください。</p>';
   const st=polState(),active=P.strategies.find(s=>s.is_active);
