@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.8.0
+// @version      0.8.1
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -879,7 +879,7 @@ function rationCalc(items,R0){const out={};
       if(i.is_risky){risky+=usable*per;continue}
       stock+=usable*per;if(feeds&&pr>0)supply+=pr*per}
     const lo=(k==='FOOD'?R0.food_leftover:R0.water_leftover)||0;stock+=lo;
-    const gap=need-supply;out[k]={need,supply,stock,risky,unit:up,days:gap>0?stock/gap:null,perDayFunds:gap>0?gap*up:0}}
+    const gap=need-supply;out[k]={need,supply,stock,risky,unit:up,days:gap>0?stock/gap:null,perDayFunds:gap>0?gap*up/1000:0}}
   return out}
 function rationSum(){const R0=d?.policy?.ration;if(!R0)return null;return rationCalc(R0.items,R0)}
 function paneRation(){
@@ -890,7 +890,7 @@ function paneRation(){
   let h=`<h3>配給</h3><div class="card"><div>住民 <b>${fmt(R0.population)}</b>人・発展Lv${R0.level}（1人1日 ${R0.level}人分）　予算 ${fmt(R0.funds)}</div>`;
   for(const [k,lab,ic] of [['WATER','水','💧'],['FOOD','食料','🍞']]){const x=c[k];if(!x)continue;
     h+=`<div style="margin-top:4px">${ic}<b>${lab}</b>：在庫 <b>${fmt(x.stock)}</b>人分 ／ 1日 必要 ${fmt(x.need)}・生産 ${fmt(x.supply)} → ${x.days==null?'<b class="good">毎日まかなえる</b>':`<b class="${x.days<3?'bad':''}">あと約${x.days.toFixed(1)}日</b>（尽きたら予算で補填、目安 約${fmt(x.perDayFunds)}/日）`}${x.risky?`<span class="sub">　リスクあり ${fmt(x.risky)}人分</span>`:''}</div>`}
-  h+=`<div class="sub" style="margin-top:4px">※日数は専ブラの概算（食料庫＋「所有資源から消費」がオンの在庫÷（必要−毎日の生産）。リスクありは除く）。正確な今日の分は下の公式の見込み。</div></div>`;
+  h+=`<div class="sub" style="margin-top:4px">※日数は専ブラの概算（食料庫＋「所有資源から消費」がオンの在庫÷（必要−毎日の生産）。リスクありは除く）。予算の目安は1人分の単価で計算。${E?'今日の正確な分は下の公式の見込み。':''}</div></div>`;
   const ex=(e,t)=>e?`<div class="card"><b>${t}</b><div>水：不足 ${fmt(e.water_short)}・予算で補填 ${fmt(e.water_compensated)}　食料：不足 ${fmt(e.food_short)}・予算で補填 ${fmt(e.food_compensated)}</div><div class="${(e.hungry||e.thirsty||e.fatigue)?'bad':'sub'}">空腹 ${fmt(e.hungry)}・渇き ${fmt(e.thirsty)}・疲弊 ${fmt(e.fatigue)}　リスクのある物 ${fmt(e.risk_persons)}人分・病気の確率 ${pct(e.risk_probability)}</div></div>`:'';
   h+=ex(E,'今日の見込み（公式の計算）')+(E2&&JSON.stringify(E2)!==JSON.stringify(E)?ex(E2,'イベント込みの見込み'):'');
   for(const [k,lab] of [['WATER','水'],['FOOD','食料']]){const its=dr.items.filter(i=>i.ration_type===k);if(!its.length)continue;const up=k==='FOOD'?R0.food_unit_price:R0.water_unit_price;
