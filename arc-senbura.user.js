@@ -148,6 +148,14 @@ th{color:#9db2a7;font-weight:500}
 .bad{color:#ff8a72}.good{color:#5fd39a}
 .card{border:1px solid #2a3d33;border-radius:8px;padding:8px;margin:6px 0;background:#16251e}
 .card .row{display:flex;gap:6px;align-items:center;justify-content:space-between}
+.ratList{border-block:1px solid #35503f}
+.ratItem{padding:8px 0;font-size:13px}
+.ratItem+.ratItem{border-top:1px solid #2a3d33}
+.ratSet,.ratSave{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px}
+.ratSet label{display:inline-flex;align-items:center;gap:5px;min-height:36px;cursor:pointer}
+.ratSet input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:#2b9960}
+.ratSet input[type=number]{width:72px}
+.ratSave{margin:8px 0}
 input[type=number],select{font:inherit;color:inherit;background:#0f1a15;border:1px solid #35503f;border-radius:6px;padding:3px 6px;width:80px}
 select{width:auto;max-width:100%}
 .qty{display:inline-flex;align-items:center;gap:2px}.qty button{min-height:26px;padding:0 8px}
@@ -950,10 +958,22 @@ function paneRation(){
   h+=`<div class="sub" style="margin-top:4px">※日数は専ブラの概算（食料庫＋「所有資源から消費」がオンの在庫÷（必要−毎日の生産）。リスクありは除く）。予算の目安は1人分の単価で計算。${E?'今日の正確な分は下の公式の見込み。':''}</div></div>`;
   const ex=(e,t)=>e?`<div class="card"><b>${t}</b><div>水：不足 ${fmt(e.water_short)}・予算で補填 ${fmt(e.water_compensated)}　食料：不足 ${fmt(e.food_short)}・予算で補填 ${fmt(e.food_compensated)}</div><div class="${(e.hungry||e.thirsty||e.fatigue)?'bad':'sub'}">空腹 ${fmt(e.hungry)}・渇き ${fmt(e.thirsty)}・疲弊 ${fmt(e.fatigue)}　リスクのある物 ${fmt(e.risk_persons)}人分・病気の確率 ${pct(e.risk_probability)}</div></div>`:'';
   h+=ex(E,'今日の見込み（公式の計算）')+(E2&&JSON.stringify(E2)!==JSON.stringify(E)?ex(E2,'イベント込みの見込み'):'');
+  h+=`<div class="ratSave"><b>所有資源から消費</b><button class="go" data-rsave="0" ${dirty?'':'disabled'}>設定だけ保存</button></div>
+    <div class="sub">${dirty?'未保存です。上の公式見込みは保存前の設定です。':'配給に使う資源にチェックを入れてください。'}「設定だけ保存」では食料庫を動かしません。</div>`;
   for(const [k,lab] of [['WATER','水'],['FOOD','食料']]){const its=dr.items.filter(i=>i.ration_type===k);if(!its.length)continue;const up=k==='FOOD'?R0.food_unit_price:R0.water_unit_price;
-    h+=`<h3>${lab}</h3><table><tr><th>資源</th><th>1個</th><th>食料庫</th><th>所有</th><th>生産/日</th><th>維持在庫量</th><th>所有資源から消費</th></tr>${its.map(i=>{const j=dr.items.indexOf(i),pr=netProd(i.resource_id);return `<tr><td>${esc(i.name)}${i.is_risky?' <span class="bad sub">リスク</span>':''}</td><td class="sub">${up>0?(Math.round(i.base_price/up*10)/10)+'人分':'-'}</td><td>${fmt(i.store_amount)}</td><td>${fmt(i.resource_amount)}</td><td class="${pr<0?'bad':'sub'}">${pr?(pr>0?'+':'')+fmt(pr):''}</td><td><input type="number" min="0" style="width:72px" data-rkeep="${j}" value="${i.keep_amount}"></td><td style="text-align:center"><input type="checkbox" data-reat="${j}" ${i.eat_from_resources?'checked':''}></td></tr>`}).join('')}</table>`}
+    h+=`<h3>${lab}</h3><div class="ratList">${its.map(i=>{
+      const j=dr.items.indexOf(i),pr=netProd(i.resource_id),name=esc(i.name);
+      return `<div class="ratItem">
+        <div><b>${name}</b> ${i.is_risky?'<span class="bad">病気のリスクあり</span>':''}
+          <span class="sub">1個＝${up>0?(Math.round(i.base_price/up*10)/10)+'人分':'-'}</span></div>
+        <div class="ratSet">
+          <label><input type="checkbox" data-reat="${j}" aria-label="${name}を所有資源から消費" ${i.eat_from_resources?'checked':''}>所有資源から消費 <b class="${i.eat_from_resources?(i.is_risky?'bad':'good'):'sub'}">${i.eat_from_resources?'オン':'オフ'}</b></label>
+          <label>維持在庫量 <input type="number" min="0" aria-label="${name}の維持在庫量" data-rkeep="${j}" value="${i.keep_amount}"></label>
+        </div>
+        <div class="sub">食料庫 ${fmt(i.store_amount)}　所有 ${fmt(i.resource_amount)}　生産/日 <span class="${pr<0?'bad':''}">${pr>0?'+':''}${fmt(pr)}</span></div>
+      </div>`}).join('')}</div>`}
   h+=`<div class="sub">食料庫：毎日の配給のあと、所有資源から維持在庫量まで補充（食料庫の分は売買・建設に使えません）。足りないときは「所有資源から消費」をオンにした物を割安な順に、次にリスクのある物、最後は予算で補填。</div>
-  <div class="row" style="gap:6px;margin-top:6px"><button data-rreset ${dirty?'':'disabled'}>元に戻す</button><button data-rsave="0" ${dirty?'':'disabled'}>設定だけ保存</button><button class="go" data-rsave="1">保存して食料庫を合わせる</button></div>`;
+  <div class="ratSave"><button data-rreset ${dirty?'':'disabled'}>元に戻す</button><button class="go" data-rsave="0" ${dirty?'':'disabled'}>設定だけ保存</button><button data-rsave="1">保存して食料庫を合わせる</button></div>`;
   h+=ratPeople();
   on('[data-rkeep]',el=>el.onchange=()=>{dr.items[+el.dataset.rkeep].keep_amount=Math.max(0,Math.floor(+el.value||0));renderSide()});
   on('[data-reat]',el=>el.onchange=()=>{dr.items[+el.dataset.reat].eat_from_resources=el.checked;renderSide()});
