@@ -64,6 +64,11 @@ test('詳細と概要、在庫ゼロの自動購入、非操作キャラの再�
   assert.match(full,/飲用水\*2\/3/);
   assert.match(full,/飲用水 買5未満@2000以下/);
   assert.doesNotMatch(full,/999未満|undefined.*以下/);
+  BRD.ingest(JSON.stringify({...t,facility_masters:[{id:1,effect_text:'予算＋123'}],
+    support_npc:{selected:{effect_text:'予算＋45'}}}));
+  const updated=BRD.aiText('full','demo');
+  assert.match(updated,/司令部の効果: 予算＋123/);
+  assert.match(updated,/選択中NPCの効果.*予算＋45/);
   assert.match(full,/0 HHHH@___\n1 HHHH____/);
   assert.doesNotMatch(BRD.aiText('brief'),/食料庫|司令部周辺|買5未満/);
   BRD.ingest(JSON.stringify({...t,funds:null,policy:null}));
@@ -99,4 +104,52 @@ test('住居の経路と輸送費を別々に報告する',()=>{
   assert.match(full,/住居の経路コスト（定員補正前）: \(8,9\)=60/);
   assert.match(full,/輸送費: 合計0\/日/);
   assert.match(full,/定員超過1人20\/日/);
+});
+function hiringFixture(){
+  const buttons={},d={level:1,population:10,housing_capacity:14,funds:3000};
+  const view={d,buttons,tab:'cell',fmt:String,esc:String,isHidden:()=>false,renderSide:()=>{},
+    ratio:id=>id===1?70:90,
+    on:(selector,fn)=>{(buttons[selector]??=[]).push(fn)}};
+  return runInNewContext(section('function poolLeft(', 'function paneCell(')+
+    section('function rationFactor(', 'function rationNeed(')+
+    '({hirePlans,poolLeft,hiringSection,buttons,d,getTab:()=>tab})',view);
+}
+test('費用と人数を両方比較し、定員と適性の端数を反映',()=>{
+  const {hirePlans}=hiringFixture();
+  const choices=[{value:40,cost:250},{value:100,cost:700},{value:0,cost:5}];
+  const result=(need,n)=>Array.from(hirePlans(need,n,choices),p=>[p.heads,p.cost]);
+  assert.deepEqual(result(200,5),[[5,1250],[2,1400]]);
+  assert.deepEqual(result(200,4),[[2,1400]]);
+  assert.deepEqual(result(200,1),[]);
+  assert.deepEqual(result(40,1),[[1,250]]);
+  assert.deepEqual(result(40,0),[]);
+});
+test('組織倍率込みの合計と配給増を表示、募集の下書きだけを作る',()=>{
+  const {hiringSection,buttons,d,getTab}=hiringFixture();
+  const pool=[50,150].map((value,i)=>({id:'row'+i,name:'候補'+i,count:0,cohort_id:i+1,
+    can_recruit:true,recruit_cost:i?1500:700,aptitudes:[{aptitude:'g',value}]}));
+  const html=hiringSection({label:'管理',aptitude:'g'},200,pool,{},{},false);
+  assert.match(html,/約1840/);
+  assert.match(html,/各\+4人分/);
+  const button={dataset:{recruitPlan:'g:0'}};
+  buttons['[data-recruit-plan]'].forEach(fn=>fn(button));
+  button.onclick();
+  assert.equal(getTab(),'people');
+  assert.deepEqual({...d.__hire},{row0:1,row1:1});
+  d.__hire={pending:-1};
+  button.onclick();
+  assert.deepEqual(d.__hire,{pending:-1});
+});
+test('未配属を他職種で二重に数えず、配置案を作っても募集しない',()=>{
+  const {hiringSection,poolLeft,buttons,d}=hiringFixture();
+  const c={cohort_id:1,specialization_id:0,count:2,name:'候補',aptitudes:[{aptitude:'g',value:50}]};
+  const st={'1:0:p':2},asg={'1:0:p':1};
+  assert.equal(poolLeft(c,st,asg),1);
+  const html=hiringSection({aptitude:'g'},50,[c],st,asg,true);
+  assert.match(html,/未配属の候補×1/);
+  const b={dataset:{idle:'g'}};
+  buttons['[data-idle]'].forEach(fn=>fn(b));
+  b.onclick();
+  assert.equal(poolLeft(c,st,asg),0);
+  assert.equal(d.__hire,undefined);
 });
