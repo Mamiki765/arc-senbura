@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.9.0
+// @version      0.9.1
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -411,6 +411,8 @@ R.querySelectorAll('[data-tab]').forEach(b=>b.oncontextmenu=e=>{e.preventDefault
   const ta=R.querySelector('#tmpAdd');if(ta)ta.onclick=()=>{if(cur&&!ids.includes(cur)){ids.push(cur);LS.set('arc-board-ids',ids)}renderTabs()};
   $('#addTab').onclick=()=>{ask('拠点番号（/territory/○○ の数字。いくつか入れるときは空白やカンマで区切る）',{input:''}).then(v=>{const ns=(String(v||'').match(/\d+/g)||[]).map(n=>String(+n));let add=0;for(const n of ns)if(!ids.includes(n)){ids.push(n);add++}if(add){LS.set('arc-board-ids',ids);renderTabs()}});};
   if(d){$('#stat').innerHTML=`${esc(d.name)}（${esc(d.character?.name)}）　Lv<b>${d.level}</b> ${fmt(d.exp)}/${fmt(d.next_level_required_exp)}　予算 <b class="${isHidden()?'bad':''}">${isHidden()?'非表示':fmt(d.funds)}</b>　住民 <b>${fmt(d.population)}/${fmt(d.housing_capacity)}</b>${d.pending_achievement_clears?.length?`　<button id="achNew" class="go" style="min-height:24px;padding:0 8px">★未読実績 ${d.pending_achievement_clears.length}</button>`:''}`;const an=R.querySelector('#achNew');if(an)an.onclick=()=>{tab='ach';renderSide()}
+    const hqEffect=fmOf('1')?.effect_text;
+    if(hqEffect)$('#stat').insertAdjacentHTML('beforeend',`　<span class="sub">司令部 ${esc(hqEffect)}</span>`);
     const rs=rationSum();if(rs){const b=(k,ic)=>{const x=rs[k];if(!x)return '';const cls=x.days!=null&&x.days<3?'bad':x.days!=null&&x.days<7?'':'good';return `<span class="${cls}" title="${k==='WATER'?'水':'食料'}：在庫${fmt(x.stock)}人分・1日 必要${fmt(x.need)}/生産${fmt(x.supply)}人分">${ic}${x.days==null?'∞':x.days.toFixed(1)+'日'}</span>`};
       $('#stat').insertAdjacentHTML('beforeend',`　<button id="ratBadge" style="min-height:24px;padding:0 8px">${b('WATER','💧')} ${b('FOOD','🍞')}</button>`);R.querySelector('#ratBadge').onclick=()=>{tab='ration';renderSide()}}
     const en=LS.get(ENDK,0);if(en){$('#stat').insertAdjacentHTML('beforeend',`　<button id="evEnd" class="go" style="min-height:24px;padding:0 8px">📜終わったイベント ${en}</button>`);R.querySelector('#evEnd').onclick=()=>{LS.set(ENDK,0);tab='ev';showLog=1;renderAll()}}}
@@ -456,6 +458,8 @@ function slim(t){
     coh:t.cohorts.map(c=>({cid:c.cohort_id,fid:c.facility_id,name:c.name,count:c.count,cost:c.recruit_cost,can:c.can_recruit,apt:Object.fromEntries((c.aptitudes||[]).map(a=>[a.aptitude,a.value]))})),
     res:t.resources.map(r=>({id:r.resource_id,name:r.name,amt:r.amount,sell:r.sell_rate,buy:r.buy_rate,psell:r.policy_sell_rate,pbuy:r.policy_buy_rate})),
     ev:(t.events||[]).map(e=>({name:e.name,eff:e.effect_text,left:e.remain_turn,imp:e.importance,self:e.can_resolve_self,cost:e.cost_summary,x:e.x,y:e.y,loc:e.has_location,other:e.can_resolve_other,req:e.help_requested,lock:e.locks_facility})),
+    hqEffect:t.facility_masters.find(f=>String(f.id)==='1')?.effect_text,
+    npcEffect:t.support_npc?.selected?.effect_text,
     ration:t.policy?.ration,expected:t.policy?.expected_ration,expectedEvents:t.policy?.expected_ration_with_events,
     orders:t.policy?.strategies?.find(s=>s.is_active)?.resource_settings?.filter(r=>r.auto_buy||r.auto_sell)??(Array.isArray(t.policy?.strategies)?[]:null),
     pol:t.policy?{inc:t.policy.expected_income,exp:t.policy.expected_expense,incE:t.policy.expected_income_with_events,expE:t.policy.expected_expense_with_events,last:t.policy.last_forecast_at,lim:t.policy.forecast_daily_limit,avail:t.policy.available_forecasts_today,fcost:t.policy.forecast_cost,ct:t.policy.days_until_strategy_free}:null,
@@ -596,6 +600,8 @@ function aiText(mode,only){
     const idle=b.coh.filter(c=>c.fid==='0'&&c.count>0);L.push('未配属: '+(idle.map(c=>c.name+'×'+c.count).join('、')||'なし'));
     L.push('在庫: '+(b.res.filter(r=>r.amt>0).map(r=>r.name+r.amt).join('、')||'なし'));
     if(b.pol){const P=b.pol,r=v=>v?`${v.min}〜${v.max}`:'?';L.push(`政策: 戦略変更の無料まで${P.ct??'?'}日`+(P.inc||P.exp?` / 収支見込み（${P.last?new Date(typeof P.last==='number'&&P.last<1e12?P.last*1000:(/^\d+$/.test(P.last)?+P.last*(+P.last<1e12?1000:1):P.last)).toLocaleString('ja-JP'):'時刻不明'}の試算） 収入${r(P.inc)}・支出${r(P.exp)}`+(P.incE||P.expE?`、イベント込み 収入${r(P.incE)}・支出${r(P.expE)}`:''):'')+(P.lim!=null?` / 予想収支 今日あと${P.avail??'?'}/${P.lim}回無料${P.fcost?'（超過'+P.fcost+'）':''}`:''))}
+    if(b.hqEffect)L.push('司令部の効果: '+b.hqEffect);
+    if(b.npcEffect)L.push('選択中NPCの効果（稼働条件は別途確認）: '+b.npcEffect);
     L.push(rationText(b),orderText(b),localMap(b));
     L.push('自動売買レート（在庫ありのみ）: '+(b.res.filter(r=>r.amt>0&&(r.psell||r.pbuy)).map(r=>`${r.name}${r.psell?' 売'+r.psell:''}${r.pbuy?' 買'+r.pbuy:''}`).join('、')||'なし'));
     if((b.ev||[]).length)L.push('イベント: '+evText(b));
@@ -606,7 +612,7 @@ function aiText(mode,only){
   const r0=all.find(b=>!b.stale)||all[0];if(r0)L.push('','相場（売/買・1000個あたり、↑↓は前日比）: '+r0.res.filter(r=>r.sell||r.buy).map(r=>{const q=r0.snap?.res?.[r.name];const mv=q&&q[1]?((r.sell-q[1])>0?'↑':(r.sell-q[1])<0?'↓':''):'';return `${r.name}${r.sell}/${r.buy}${mv}${q&&q[1]&&r.sell!==q[1]?'(前'+q[1]+')':''}`}).join('、'));
   return L.join('\n');
 }
-const Q=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){id name level exp next_level_required_exp funds contribution population housing_capacity shipping_cost_map character{name character_id} organization{name cohort_price_ratios{id price_ratio}} terrain{name map_cells} cell_types{id name color shipping_cost} facility_masters{id name category_id size max_placeable_count gain_exp base_build_cost prerequisite_area_level base_population_capacity required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio}} facilities{id facility_id name x y size level is_building shipping_active required_workers{aptitude count} labor{operating_rate aptitudes{aptitude label required effective percent}} production_flows{name amount computed}} cohorts{cohort_id facility_id name count recruit_cost can_recruit aptitudes{aptitude value}} resources{resource_id name amount sell_rate buy_rate policy_sell_rate policy_buy_rate} events{name effect_text remain_turn importance can_resolve_self cost_summary x y has_location can_resolve_other help_requested locks_facility} policy{expected_income{min max} expected_expense{min max} expected_income_with_events{min max} expected_expense_with_events{min max} last_forecast_at forecast_daily_limit available_forecasts_today forecast_cost days_until_strategy_free ${RATION_FIELDS} ${STRATEGIES}}}}`;
+const Q=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){id name level exp next_level_required_exp funds contribution population housing_capacity shipping_cost_map character{name character_id} organization{name cohort_price_ratios{id price_ratio}} terrain{name map_cells} cell_types{id name color shipping_cost} facility_masters{id name effect_text category_id size max_placeable_count gain_exp base_build_cost prerequisite_area_level base_population_capacity required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio}} facilities{id facility_id name x y size level is_building shipping_active required_workers{aptitude count} labor{operating_rate aptitudes{aptitude label required effective percent}} production_flows{name amount computed}} cohorts{cohort_id facility_id name count recruit_cost can_recruit aptitudes{aptitude value}} resources{resource_id name amount sell_rate buy_rate policy_sell_rate policy_buy_rate} events{name effect_text remain_turn importance can_resolve_self cost_summary x y has_location can_resolve_other help_requested locks_facility} support_npc{selected{effect_text}} policy{expected_income{min max} expected_expense{min max} expected_income_with_events{min max} expected_expense_with_events{min max} last_forecast_at forecast_daily_limit available_forecasts_today forecast_cost days_until_strategy_free ${RATION_FIELDS} ${STRATEGIES}}}}`;
 const AQ='query GetTerritoryAchievements($territoryId: ID!, $page: Int, $status: Rev2TerritoryAchievementStatusFilter){rev2GetTerritoryAchievements(territory_id:$territoryId,page:$page,status:$status){totalCount items{name condition_text reward_text progress_current progress_target is_cleared is_hidden rank}}}';
 async function fetchAch(id){const all=[];for(let p=1;p<=5;p++){const r=await fetch('/graphql?opname=GetTerritoryAchievements',{method:'POST',credentials:'include',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify({operationName:'GetTerritoryAchievements',variables:{territoryId:id,page:p,status:'UNCLEARED'},query:AQ})});const it=(await r.json())?.data?.rev2GetTerritoryAchievements?.items||[];all.push(...it);if(it.length<50)break}return all}
 // 実績は2026-12-07のAPI変更で別クエリに分離→取得して従来どおり achievements に差し込む
@@ -653,6 +659,80 @@ function renderSide(){
 const binds=[];function on(sel,fn){binds.push([sel,fn])}
 function bindPane(){for(const [s,fn] of binds.splice(0)){R.querySelectorAll(s).forEach(fn)}}
 
+// 施設の編集で同じ人を複数の職種に使わない。現職から外した人は保存後に再利用できる。
+function poolLeft(c,st,asg){
+  const prefix=c.cohort_id+':'+c.specialization_id+':';
+  return c.count-Object.keys(st).filter(k=>k.startsWith(prefix)).reduce((n,k)=>n+Math.max(0,st[k]-(asg[k]||0)),0);
+}
+// 1職種を満たす組合せ。人数ごとに同じ充足量で最安の案を残し、割高で人数も多い案を除く。
+function hirePlans(need,room,choices){
+  if(!(need>0&&room>0))return [];
+  choices=choices.filter(c=>c.value>0&&c.cost>0&&Number.isFinite(c.cost));
+  if(!choices.length)return [];
+  const limit=Math.min(room,Math.ceil(need/Math.min(...choices.map(c=>c.value))));
+  let row=new Map([[0,{cost:0}]]),best=Infinity;
+  const out=[];
+  for(let n=1;n<=limit&&row.size;n++){
+    const next=new Map();
+    for(const [v,prev] of row)for(const c of choices){
+      const k=Math.min(need,v+c.value),cost=prev.cost+c.cost;
+      if(cost>=best||cost>=(next.get(k)?.cost??Infinity))continue;
+      next.set(k,{cost,prev,c});
+    }
+    const full=next.get(need);
+    if(full){
+      const counts=new Map();
+      for(let x=full;x.c;x=x.prev)counts.set(x.c,(counts.get(x.c)||0)+1);
+      best=full.cost;out.push({heads:n,cost:best,counts});next.delete(need);
+    }
+    row=next;
+  }
+  return out.reverse();
+}
+function hiringSection(w,need,pool,st,asg,changed){
+  if(need<=0||isHidden())return '';
+  const label=esc(w.label||w.aptitude);
+  const people=pool.map(c=>({c,value:Number(c.aptitudes?.find(a=>a.aptitude===w.aptitude)?.value)||0,
+    cost:Math.round(c.recruit_cost*ratio(c.cohort_id)/100)}));
+  let left=need;
+  const idle=[];
+  for(const {c,value} of people.filter(p=>p.value>0).sort((a,b)=>b.value-a.value)){
+    const count=Math.min(poolLeft(c,st,asg),Math.ceil(left/value));
+    if(count>0){idle.push([c,count]);left-=value*count}
+    if(left<=0)break;
+  }
+  const room=d.housing_capacity-d.population;
+  let h=`<div class="sub">不足 ${need/100}人分 ・ 住居の空き ${Math.max(0,room)}人</div>`;
+  if(idle.length){
+    h+=`<button data-idle="${esc(w.aptitude)}">未配属の${idle.map(([c,n])=>esc(c.name)+'×'+n).join('・')}を配置案に追加</button>`;
+    on('[data-idle]',b=>{if(b.dataset.idle===w.aptitude)b.onclick=()=>{
+      for(const [c,n] of idle){const k=c.cohort_id+':'+c.specialization_id+':'+w.aptitude;st[k]=(st[k]||0)+n}
+      renderSide();
+    }});
+  }
+  if(left<=0)return h;
+  const plans=hirePlans(left,room,people.filter(p=>p.c.can_recruit));
+  if(!plans.length)return h+'<p class="sub">現在の空きと募集できる人材では、この職種の不足を埋められません。</p>';
+  const pending=Object.values(d.__hire||{}).some(Boolean);
+  const locked=pending||changed||idle.length>0;
+  h+=`<div class="sub">${label}の募集案（${idle.length?'未配属を使った後・':''}費用順、組織補正込み）</div>`;
+  const options=plans.length>3?[plans[0],plans[1],plans.at(-1)]:plans;
+  options.forEach((p,i)=>{
+    const key=w.aptitude+':'+i;
+    const names=[...p.counts].map(([a,n])=>esc(a.c.name)+'×'+n).join('・');
+    const extra=p.heads*rationFactor(d.level);
+    h+=`<div class="row"><span>${names}（${p.heads}人）<br>約${fmt(p.cost)} ・ ${p.cost>d.funds?'予算不足':'残り約'+fmt(d.funds-p.cost)}
+      <br><span class="sub">食料・水 各+${extra}人分/日</span></span>
+      <button data-recruit-plan="${esc(key)}" ${locked||p.cost>d.funds?'disabled':''}>募集欄へ</button></div>`;
+    on('[data-recruit-plan]',b=>{if(b.dataset.recruitPlan===key)b.onclick=()=>{
+      if(locked||p.cost>d.funds||Object.values(d.__hire||{}).some(Boolean))return;
+      d.__hire=Object.fromEntries([...p.counts].map(([a,n])=>[a.c.id,n]));
+      tab='people';renderSide();
+    }});
+  });
+  const note=pending?'人材タブに編集中の募集・退去があります。':changed||idle.length?'先に未配属の人を配置して保存してください。':'募集後はこの施設に戻って配置を保存してください。';
+  return h+'<div class="sub">'+note+'</div>';
+}
 function paneCell(){
   if(!sel)return '<p class="sub">地図のマスをクリックすると、ここに建築・整地・人員配置が出ます。<br>ホイールで拡大縮小、ドラッグで移動、⌂で司令部へ。</p>';
   const {x,y}=sel,ct=ctOf(cellT(x,y)),f=occ().get(y*W()+x);
@@ -689,26 +769,27 @@ function paneFacility(f){
   const fm=fmOf(f.facility_id)||{};const rate=f.labor?.operating_rate;
   let h=`<div class="card"><div class="row"><b>${esc(f.name)}</b><span class="sub">Lv${f.level??1}${f.is_building?' <span class="bad">建築中</span>':''}${f.is_specializing?' <span class="chip">特殊化申請中</span>':''}${f.tile_source_type&&f.tile_source_type!=='NONE'?' <span class="chip">見た目:'+esc(f.tile_source_type)+'</span>':''}</span></div>${f.image_url?`<img src="${esc(f.image_url)}" alt="" style="max-width:96px;max-height:96px;display:block;margin:4px 0">`:''}
   <div>稼働率 <b class="${rate!=null&&rate<100?'bad':'good'}">${rate??'-'}%</b>　${(f.production_flows||[]).map(p=>esc(p.name)+' '+(p.computed>0?'+':'')+fmt(p.computed??p.amount)).join('、')}</div>
+  ${fm.effect_text?`<div style="white-space:pre-wrap">効果　${esc(fm.effect_text)}</div>`:''}
   ${(f.building_materials||[]).filter(b=>b.paid_amount<b.required_amount).length?`<div class="bad">未払い資材: ${f.building_materials.filter(b=>b.paid_amount<b.required_amount).map(b=>esc(b.name)+' '+b.paid_amount+'/'+b.required_amount).join('、')}（支払いは公式画面で）</div>`:''}</div>`;
   const req=(f.required_workers||fm.required_workers||[]).filter(w=>w.count>0);
   if(req.length){
     // 現在の配置（編集用）
     const asg={};for(const c of f.cohorts||[])if(c.count>0){const k=c.cohort_id+':'+c.specialization_id+':'+c.aptitude;asg[k]=(asg[k]||0)+c.count}
     const pool=d.cohorts.filter(c=>String(c.facility_id)==='0');
-    const avail=k=>{const [cid,sp]=k.split(':');return pool.filter(c=>String(c.cohort_id)===cid&&String(c.specialization_id)===sp).reduce((s,c)=>s+c.count,0)};
-    const apt=(cid,a)=>{const c=d.cohorts.find(c=>String(c.cohort_id)===String(cid));return c?.aptitudes?.find(x=>x.aptitude===a)?.value??0};
+    const avail=k=>{const [cid,sp]=k.split(':');return pool.filter(c=>String(c.cohort_id)===cid&&String(c.specialization_id)===sp).reduce((s,c)=>s+poolLeft(c,st,asg),0)};
+    const apt=(cid,a,sp)=>{const c=d.cohorts.find(c=>String(c.cohort_id)===String(cid)&&String(c.specialization_id)===String(sp));return c?.aptitudes?.find(x=>x.aptitude===a)?.value??0};
     const st=f.__edit||(f.__edit={...asg});
+    const changed=JSON.stringify(Object.entries(st).filter(([,v])=>v>0).sort())!==JSON.stringify(Object.entries(asg).sort());
     const lab=Object.fromEntries((f.labor?.aptitudes||[]).map(a=>[a.aptitude,a]));
     h+=`<h3>人員</h3>`;
     for(const w of req){
       const keys=Object.keys(st).filter(k=>k.split(':')[2]===w.aptitude);
-      const sum=keys.reduce((s,k)=>s+st[k]*apt(k.split(':')[0],w.aptitude),0)/100;
+      const sum=keys.reduce((s,k)=>s+st[k]*apt(k.split(':')[0],w.aptitude,k.split(':')[1]),0)/100;
       h+=`<div class="card"><div class="row"><b>${esc(w.label)}</b><span>必要 ${w.count}・現在 ${lab[w.aptitude]?.effective??'-'} → 編集後 <b class="${sum<w.count?'bad':'good'}">${+sum.toFixed(2)}</b></span></div><table>
-      ${keys.map(k=>{const [cid]=k.split(':');const nm=d.cohorts.find(c=>String(c.cohort_id)===cid)?.name;return `<tr><td>${esc(nm)} <span class="sub">適性${apt(cid,w.aptitude)}</span></td><td class="n"><span class="qty"><button data-ad="${esc(k)}" data-v="-1">−</button><b>${st[k]}</b><button data-ad="${esc(k)}" data-v="1" ${avail(k)-(st[k]-(asg[k]||0))<=0?'disabled':''}>＋</button></span></td></tr>`}).join('')}
-      </table><select data-addapt="${esc(w.aptitude)}"><option value="">＋ 未配属から追加…</option>${pool.filter(c=>c.count>0).map(c=>{const k=c.cohort_id+':'+c.specialization_id+':'+w.aptitude;const left=c.count-((st[k]||0)-(asg[k]||0));return left>0?`<option value="${esc(k)}">${esc(c.name)}（適性${apt(c.cohort_id,w.aptitude)}・残${left}）</option>`:''}).join('')}</select></div>`}
-    const changed=JSON.stringify(Object.entries(st).filter(([,v])=>v>0).sort())!==JSON.stringify(Object.entries(asg).sort());
+      ${keys.map(k=>{const [cid]=k.split(':');const nm=d.cohorts.find(c=>String(c.cohort_id)===cid)?.name;return `<tr><td>${esc(nm)} <span class="sub">適性${apt(cid,w.aptitude,k.split(':')[1])}</span></td><td class="n"><span class="qty"><button data-ad="${esc(k)}" data-v="-1">−</button><b>${st[k]}</b><button data-ad="${esc(k)}" data-v="1" ${avail(k)<=0&&st[k]>=(asg[k]||0)?'disabled':''}>＋</button></span></td></tr>`}).join('')}
+      </table><select data-addapt="${esc(w.aptitude)}"><option value="">＋ 未配属から追加…</option>${pool.filter(c=>c.count>0).map(c=>{const k=c.cohort_id+':'+c.specialization_id+':'+w.aptitude;const left=poolLeft(c,st,asg);return left>0?`<option value="${esc(k)}">${esc(c.name)}（適性${apt(c.cohort_id,w.aptitude,c.specialization_id)}・残${left}）</option>`:''}).join('')}</select>${hiringSection(w,Math.round((w.count-sum)*100),pool,st,asg,changed)}</div>`}
     h+=`<div class="row" style="display:flex;gap:6px;justify-content:flex-end"><button data-reset ${changed?'':'disabled'}>元に戻す</button><button class="go" data-save ${changed?'':'disabled'}>配置を保存</button></div>
-    <p class="sub">未配属が足りないときは「人材」タブで募集してから。</p>`;
+    <p class="sub">募集案は職種ごとの目安です。「募集欄へ」ではまだ募集されません。</p>`;
     on('[data-ad]',b=>b.onclick=()=>{const k=b.dataset.ad;st[k]=Math.max(0,(st[k]||0)+ +b.dataset.v);renderSide()});
     on('[data-addapt]',s=>s.onchange=()=>{if(s.value){st[s.value]=(st[s.value]||0)+1;renderSide()}});
     on('[data-reset]',b=>b.onclick=()=>{f.__edit=null;renderSide()});
