@@ -1,0 +1,6 @@
+# GitHub の「Download ZIP」（git archive）に入れないもの。
+# 配布に要るのは arc-senbura.user.js と README.md だけ。
+docs/ export-ignore
+AGENTS.md export-ignore
+CLAUDE.md export-ignore
+.gitattributes export-ignore
