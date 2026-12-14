@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.8.1
+// @version      0.9.0
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -22,6 +22,10 @@ async function gql(op,query,variables){
   if(j.errors&&j.errors.length)throw new Error(j.errors.map(e=>e.message).join(' / '));
   return j.data;
 }
+// 通常表示と「まとめ」で同じ配給・定期取引の項目を読む。
+const RATION_FIELDS=`ration{level population food_unit_price water_unit_price items{resource_id name ration_type is_risky display_order recommended_rank base_price market_price buy_rate resource_amount store_amount keep_amount eat_from_resources} funds food_debt water_debt food_leftover water_leftover food_risky_leftover water_risky_leftover}
+   expected_ration{food_short water_short food_compensated water_compensated hungry thirsty fatigue risk_persons risk_probability} expected_ration_with_events{food_short water_short food_compensated water_compensated hungry thirsty fatigue risk_persons risk_probability}`;
+const STRATEGIES=`strategies{id name is_active resource_settings{resource_id auto_sell max_unsellable limit_sell_order auto_buy max_buyable limit_buy_order}}`;
 const DQ=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){
  id name level exp next_level_required_exp funds contribution is_owner population housing_capacity
  character{character_id name} organization{name cohort_price_ratios{id price_ratio}}
@@ -40,9 +44,8 @@ const DQ=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){
  events{id name story_text effect_text remain_turn x y has_location importance can_resolve_self can_resolve_other help_requested cost_summary locks_facility}
  shipping_cost_map max_shipping_cost
  support_npc{selected{id name description effect_text effect_range production_materials{resource_id name amount}} candidates{id name description effect_text effect_range production_materials{resource_id name amount}} house{facility_instance_id x y} can_change change_unavailable_reason next_changeable_tick}
- policy{strategy_change_cost strategy_free_tick days_until_strategy_free strategy_free_period_days strategy_change_grace_days_remaining strategies{id name is_active resource_settings{resource_id auto_sell max_unsellable limit_sell_order auto_buy max_buyable limit_buy_order}} resource_masters{id name current_amount}
-   ration{level population food_unit_price water_unit_price items{resource_id name ration_type is_risky display_order recommended_rank base_price market_price buy_rate resource_amount store_amount keep_amount eat_from_resources} funds food_debt water_debt food_leftover water_leftover food_risky_leftover water_risky_leftover}
-   expected_ration{food_short water_short food_compensated water_compensated hungry thirsty fatigue risk_persons risk_probability} expected_ration_with_events{food_short water_short food_compensated water_compensated hungry thirsty fatigue risk_persons risk_probability}}
+ policy{strategy_change_cost strategy_free_tick days_until_strategy_free strategy_free_period_days strategy_change_grace_days_remaining ${STRATEGIES} resource_masters{id name current_amount}
+   ${RATION_FIELDS}}
  achievement_completion{cleared total cleared_hidden} pending_achievement_clears{id achievement_id name condition_text reward_text clear_comment rank}}}`;
 const remodelImpact=(facility_id,to)=>gql('GetTerritoryFacilityRemodelImpact','query GetTerritoryFacilityRemodelImpact($facility_id: ID!, $to_facility_master_id: ID!){rev2GetTerritoryFacilityRemodelImpact(facility_id:$facility_id,to_facility_master_id:$to_facility_master_id){is_special_route production_deltas{resource_id name before after delta} affect_changes{facility_id facility_name item_key item_label before after} costs{resource_id name required owned is_funds can_buy} exp_before exp_after level_before level_after population_capacity_before population_capacity_after resident_count}}',{facility_id:String(facility_id),to_facility_master_id:String(to)}).then(d=>d.rev2GetTerritoryFacilityRemodelImpact);
 const fetchDetail=id=>gql('GetTerritoryDetail',DQ,{id:String(id)}).then(d=>d.rev2GetTerritoryDetail);
@@ -145,6 +148,14 @@ th{color:#9db2a7;font-weight:500}
 .bad{color:#ff8a72}.good{color:#5fd39a}
 .card{border:1px solid #2a3d33;border-radius:8px;padding:8px;margin:6px 0;background:#16251e}
 .card .row{display:flex;gap:6px;align-items:center;justify-content:space-between}
+.ratList{border-block:1px solid #35503f}
+.ratItem{padding:8px 0;font-size:13px}
+.ratItem+.ratItem{border-top:1px solid #2a3d33}
+.ratSet,.ratSave{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px}
+.ratSet label{display:inline-flex;align-items:center;gap:5px;min-height:36px;cursor:pointer}
+.ratSet input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:#2b9960}
+.ratSet input[type=number]{width:72px}
+.ratSave{margin:8px 0}
 input[type=number],select{font:inherit;color:inherit;background:#0f1a15;border:1px solid #35503f;border-radius:6px;padding:3px 6px;width:80px}
 select{width:auto;max-width:100%}
 .qty{display:inline-flex;align-items:center;gap:2px}.qty button{min-height:26px;padding:0 8px}
@@ -224,8 +235,10 @@ function baseShipM(m,w,h,x,y,size){if(x>=0&&y>=0&&x<w&&y<h&&(m[y*w+x]??0)===0)re
   let u=null;for(const c of o){const cx=c%w,cy=Math.floor(c/w);for(const[dx,dy]of[[-1,0],[1,0],[0,-1],[0,1]]){const X=cx+dx,Y=cy+dy;if(X<0||Y<0||X>=w||Y>=h)continue;const r=Y*w+X;if(o.has(r))continue;const t=m[r]??0;if(u===null||t<u)u=t}}return u??0}
 function shipCalc(list){return shipCalcM(d.shipping_cost_map,W(),H(),list)}
 function shipCalcM(m,w,h,list){
+  // 資源の生産・消費がない施設も連結表示には残すが、輸送費は請求されない。
   // list: [{key,fid,x,y,size,built,active}]
-  const n=list.length,base=list.map(f=>baseShipM(m,w,h,f.x,f.y,f.size)??0),cost=[...base],gid=new Array(n).fill(-1),groups=[];
+  const n=list.length,route=list.map(f=>baseShipM(m,w,h,f.x,f.y,f.size)??0);
+  const base=route.map((value,i)=>list[i].billable===false?0:value),cost=[...base],gid=new Array(n).fill(-1),groups=[];
   const cellOf=new Map(),cells=list.map((f,i)=>{const c=[];if(!f.built)return c;const s=Math.max(1,f.size||1);for(let a=0;a<s;a++)for(let b=0;b<s;b++){const X=f.x+b,Y=f.y+a;if(X<0||Y<0||X>=w||Y>=h)continue;const k=Y*w+X;c.push(k);(cellOf.get(k)||cellOf.set(k,[]).get(k)).push(i)}return c});
   const seen=new Uint8Array(n);
   for(let e=0;e<n;e++){if(!list[e].built||seen[e]||!cells[e].length)continue;const o=[e];seen[e]=1;
@@ -237,13 +250,13 @@ function shipCalcM(m,w,h,list){
     const g=groups.length;const cs=new Set();for(const i of o){gid[i]=g;for(const c of cells[i])cs.add(c)}
     groups.push({members:o,rep:E,cells:cs,total:o.reduce((s,i)=>s+cost[i],0),before:o.reduce((s,i)=>s+base[i],0)});
   }
-  return{base,cost,gid,groups,total:cost.reduce((s,v)=>s+v,0)};
+  return{route,base,cost,gid,groups,total:cost.reduce((s,v)=>s+v,0)};
 }
-const facRow=f=>({key:String(f.id),fid:String(f.facility_id),x:f.x,y:f.y,size:f.size||1,built:!f.is_building&&(f.level??1)>=1,active:f.shipping_active});
+const facRow=f=>({key:String(f.id),fid:String(f.facility_id),x:f.x,y:f.y,size:f.size||1,built:!f.is_building&&(f.level??1)>=1,active:f.shipping_active,billable:f.production_flows?.length!==0});
 let _ship=null,_shipD=null;
 function ship(){if(_shipD!==d){_shipD=d;_ship=d?.shipping_cost_map?shipCalc(d.facilities.map(facRow)):null}return _ship}
-function shipOfFac(f){const S=ship();if(!S)return null;const i=d.facilities.indexOf(f);if(i<0)return null;const g=S.gid[i]>=0?S.groups[S.gid[i]]:null;return{base:S.base[i],cost:S.cost[i],group:g}}
-function shipText(f){const r=shipOfFac(f);if(!r)return '輸送 -';return `輸送 ${fmt(r.cost)}${r.group?`（コンバイン${r.group.members.length}つ 全体${fmt(r.group.total)}${r.cost!==r.base?'・単独なら'+fmt(r.base):''}）`:''}`}
+function shipOfFac(f){const S=ship();if(!S)return null;const i=d.facilities.indexOf(f);if(i<0)return null;const g=S.gid[i]>=0?S.groups[S.gid[i]]:null;return{route:S.route[i],base:S.base[i],cost:S.cost[i],group:g}}
+function shipText(f){const r=shipOfFac(f);if(!r)return '輸送 -';const housing=fmOf(f.facility_id)?.base_population_capacity>0&&f.name!=='司令部';return `輸送 ${fmt(r.cost)}${housing?'・経路コスト '+fmt(r.route)+'（定員は道路・連結で補正）':''}${r.group?`（コンバイン${r.group.members.length}つ 全体${fmt(r.group.total)}${r.cost!==r.base?'・単独なら'+fmt(r.base):''}）`:''}`}
 // 仮に施設を足す/変えたときの輸送費合計の差
 function shipDelta(mod){const S=ship();if(!S)return null;const list=d.facilities.map(facRow);mod(list);return shipCalc(list).total-S.total}
 function occ(){const m=new Map();for(const f of d.facilities)for(let dy=0;dy<(f.size||1);dy++)for(let dx=0;dx<(f.size||1);dx++)m.set((f.y+dy)*W()+f.x+dx,f);return m}
@@ -267,6 +280,7 @@ function moveClick(c){const f=d.facilities.find(g=>String(g.id)===moveMode.id);i
   const pr0=old?.production_ratio??100,pr1=r.cond?.production_ratio??100;
   const lines=[`(${f.x},${f.y}) ${ctOf(cellT(f.x,f.y))?.name||''} → (${c.x},${c.y}) ${ctOf(cellT(c.x,c.y))?.name||''}`,
     cost!=null?`移設費 予算 ${fmt(cost)}`:'移設費 不明',
+    m?.base_population_capacity>0&&f.name!=='司令部'&&d.shipping_cost_map?`経路コスト ${fmt(baseShip(f.x,f.y,f.size))} → ${fmt(baseShip(c.x,c.y,f.size))}（道路・連結で定員が変わる場合あり）`:'',
     sd!=null?`輸送費 ${sd>=0?'+':''}${fmt(sd)}/日`:'',
     (m?.production_materials||[]).length&&pr0!==pr1?`生産倍率 ×${pr0/100} → ×${pr1/100}`:''].filter(Boolean).join('\n');
   if(!isHidden()&&cost!=null&&cost>d.funds){msg('予算が足りません（移設費 '+fmt(cost)+'）',1);return}
@@ -442,6 +456,8 @@ function slim(t){
     coh:t.cohorts.map(c=>({cid:c.cohort_id,fid:c.facility_id,name:c.name,count:c.count,cost:c.recruit_cost,can:c.can_recruit,apt:Object.fromEntries((c.aptitudes||[]).map(a=>[a.aptitude,a.value]))})),
     res:t.resources.map(r=>({id:r.resource_id,name:r.name,amt:r.amount,sell:r.sell_rate,buy:r.buy_rate,psell:r.policy_sell_rate,pbuy:r.policy_buy_rate})),
     ev:(t.events||[]).map(e=>({name:e.name,eff:e.effect_text,left:e.remain_turn,imp:e.importance,self:e.can_resolve_self,cost:e.cost_summary,x:e.x,y:e.y,loc:e.has_location,other:e.can_resolve_other,req:e.help_requested,lock:e.locks_facility})),
+    ration:t.policy?.ration,expected:t.policy?.expected_ration,expectedEvents:t.policy?.expected_ration_with_events,
+    orders:t.policy?.strategies?.find(s=>s.is_active)?.resource_settings?.filter(r=>r.auto_buy||r.auto_sell)??(Array.isArray(t.policy?.strategies)?[]:null),
     pol:t.policy?{inc:t.policy.expected_income,exp:t.policy.expected_expense,incE:t.policy.expected_income_with_events,expE:t.policy.expected_expense_with_events,last:t.policy.last_forecast_at,lim:t.policy.forecast_daily_limit,avail:t.policy.available_forecasts_today,fcost:t.policy.forecast_cost,ct:t.policy.days_until_strategy_free}:null,
     ach:(t.achievements||[]).filter(a=>!a.is_cleared&&!a.is_hidden).map(a=>({name:a.name,cond:a.condition_text,rew:a.reward_text,cur:a.progress_current,tgt:a.progress_target,rank:a.rank})),
     at:new Date().toLocaleString('ja-JP')};
@@ -473,7 +489,7 @@ function occ(b){const s=new Map();for(const f of b.fac)for(let dy=0;dy<f.size;dy
 function price(b,name,k){const r=b.res.find(r=>r.name===name);return r?r[k]/1000:0}
 function priceId(b,id,k){const r=b.res.find(r=>r.id===id);return r?r[k]/1000:0}
 function transport(b,o,x,y){let m=Infinity;for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W||Y>=W)continue;m=Math.min(m,b.ship[Y*W+X])}return m}
-const brdRow=f=>({key:String(f.id),fid:String(f.fid),x:f.x,y:f.y,size:f.size||1,built:!f.building&&(f.level??1)>=1,active:f.act});
+const brdRow=f=>({key:String(f.id),fid:String(f.fid),x:f.x,y:f.y,size:f.size||1,built:!f.building&&(f.level??1)>=1,active:f.act,billable:f.flows?.length!==0});
 const shCache=new WeakMap();function shipB(b){if(!b.ship||!b.ship.length)return null;let r=shCache.get(b);if(!r){r=shipCalcM(b.ship,W,W,b.fac.map(brdRow));shCache.set(b,r)}return r}
 function suggestions(b){
   const o=occ(b),out=[];
@@ -496,7 +512,7 @@ function suggestions(b){
 }
 function team(b,m){ // 職種ごとに最安の組み合わせ（0.25人分単位のDP）
   const pool=b.coh.filter(c=>c.can&&c.cost>0).reduce((a,c)=>{a[c.cid]=a[c.cid]||c;return a},{});
-  const HEAD=400; // 1人増えるごとの住居負担（定員超過10/日×約40日）
+  const HEAD=400; // 1人増えるごとの住居負担（定員超過20/日×20日を目安にした仮の重み）
   const list=Object.values(pool).map(c=>({...c,eff:Math.round(c.cost*(b.ratios[c.cid]??100)/100)}));
   let total=0,heads=0,parts=[];
   for(const w of m.required_workers.filter(w=>w.count>0)){
@@ -514,9 +530,49 @@ function diffText(b){const s=b.snap;if(!s)return '';const out=[];
   if(!b.stale&&!s.stale&&s.funds!=null)out.push('予算'+(b.funds-s.funds>=0?'+':'')+(b.funds-s.funds));
   const ch=[];for(const r of b.res){const q=s.res?.[r.name];const d=r.amt-(q?q[0]:0);if(d)ch.push(r.name+(d>0?'+':'')+d)}
   if(ch.length)out.push('在庫 '+ch.join('、'));return out.length?`前回（${s.at}）比: `+out.join(' ／ '):''}
+function rationText(b){
+  const r=b.ration;
+  if(!r||b.stale)return '配給: 未取得（操作キャラで再取得）';
+  const parts=['配給: 必要量（換算） 食料'+rationNeed(r,'FOOD')+'・水'+rationNeed(r,'WATER')+' / 1人あたり各'+rationFactor(r.level)];
+  const forecast=(e,label)=>label+' 水不足'+e.water_short+'・補填'+e.water_compensated+' 食料不足'+e.food_short+'・補填'+e.food_compensated+
+    ' 空腹'+e.hungry+'・渇き'+e.thirsty+'・疲弊'+e.fatigue+' リスク'+e.risk_persons+'人分（病気'+(e.risk_probability==null?'不明':Math.round(e.risk_probability*100)+'%')+'）';
+  if(b.expected)parts.push(forecast(b.expected,'公式見込み'));
+  if(b.expectedEvents&&JSON.stringify(b.expectedEvents)!==JSON.stringify(b.expected))parts.push(forecast(b.expectedEvents,'イベント込み'));
+  const items=[...(r.items||[])].sort((a,b)=>a.display_order-b.display_order);
+  parts.push('食料庫（在庫/維持、*は所有資源からも消費、!はリスクあり）: '+items.map(i=>i.name+(i.is_risky?'!':'')+(i.eat_from_resources?'*':'')+i.store_amount+'/'+i.keep_amount).join('、'));
+  return parts.join(' / ');
+}
+function orderText(b){
+  if(!b.orders||b.stale)return '定期取引: 未取得';
+  const lines=b.orders.map(r=>{
+    const name=b.res.find(i=>String(i.id)===String(r.resource_id))?.name||'資源#'+r.resource_id;
+    return name+(r.auto_buy?' 買'+r.max_buyable+'未満@'+r.limit_buy_order+'以下':'')+(r.auto_sell?' 売'+r.max_unsellable+'超@'+r.limit_sell_order+'以上':'');
+  });
+  return '定期取引（使用中・@は1000個あたり）: '+(lines.join('、')||'なし');
+}
+// docs/terrains と同じ地形記号。司令部の周囲4マスまでに絞る。
+function localMap(b){
+  const h=b.fac.find(f=>f.name==='司令部');
+  if(!h||b.cells?.length!==W*W)return '周辺地図: 未取得';
+  const chars={1:'.',2:'_',3:'m',4:'~',5:'w',6:'x',7:'W',8:'#',9:'X',10:'M',11:'t',12:',',13:'f',14:'k',15:'T'};
+  const o=occ(b),n=h.size||4,x0=Math.max(0,h.x-4),x1=Math.min(W,h.x+n+4),rows=[],under=[];
+  for(let y=Math.max(0,h.y-4);y<Math.min(W,h.y+n+4);y++){
+    let line='';
+    for(let x=x0;x<x1;x++){
+      const i=y*W+x,f=o.get(i);
+      const tile=chars[b.cells[i]]||'?';
+      if(f&&f!==h)under.push(tile);
+      line+=f?(f===h?'H':'@'):tile;
+    }
+    rows.push(y+' '+line);
+  }
+  if(under.length)rows.push('@の下の地形（各行左から、上の行から順に）: '+under.join(''));
+  return '司令部周辺（左端x='+x0+'、右端x='+(x1-1)+'、各行はyと地形）\n'+rows.join('\n');
+}
 function aiText(mode,only){
   const brief=mode==='brief';const L=['# A.R.C. 領地まとめ【'+(brief?'概要':'詳細')+'】'+(only&&bases[only]?'「'+bases[only].name+'」':'')+'（'+new Date().toLocaleString('ja-JP')+'）'];
-  if(!brief)L.push('ルール: 稼働率=職種ごとの充足率の最小値。輸送費=施設の隣接マスまでの最安輸送コスト（毎日予算から）。コンバイン=同種の完成施設が上下左右でつながった塊、代表が塊の最安値、他は高い順にk番目の元値がk×15を超えれば15,30,45…。建築候補の手取りはコンバイン込み。資源価格は表示値/1000が1個あたり。定員超過1人10/日。');
+  if(!brief)L.push('ルール: 稼働率=職種ごとの充足率の最小値。輸送費=施設の隣接マスまでの最安輸送コスト（毎日予算から）。コンバイン=同種の完成施設が上下左右でつながった塊、代表が塊の最安値、他は高い順にk番目の元値がk×15を超えれば15,30,45…。建築候補の手取りはコンバイン込み。資源価格は表示値/1000が1個あたり。資源を生産・消費しない住居は輸送費0。定員は経路コスト100増ごとに半減（道路・連結の補正あり）。定員超過1人20/日。');
+  if(!brief)L.push('地図: H司令部 @他施設 .整地 ,農地 _廃墟 #都市型廃墟 t森林 T深森 m山岳 M高度山岳 k鉱山 ~淡水 w海水 W深海 f漁場 x汚染 X高度汚染 ?不明（左上0,0・右が+x・下が+y）');
   const all=only&&bases[only]?[bases[only]]:Object.values(bases);
   if(brief){
     L.push('拠点 | 予算 | 住民 | 発展度 | 未配属 | 稼働100%未満 | イベント');
@@ -531,11 +587,16 @@ function aiText(mode,only){
   for(const b of all){
     L.push('','## '+b.name+'（'+b.char+'／'+b.terrain+'／'+b.org+'）',`Lv${b.level} 発展度${b.exp}/${b.next} 予算${fundsText(b)} 貢献度${b.contrib} 住民${b.pop}/${b.cap} データ取得${b.at}`);
     const d=diffText(b);if(d)L.push(d);
+    if(b.ship?.length){
+      const homes=b.fac.flatMap((f,i)=>f.name!=='司令部'&&b.fm.some(m=>String(m.id)===String(f.fid)&&m.base_population_capacity>0)?['('+f.x+','+f.y+')='+shipB(b).route[i]]:[]);
+      if(homes.length)L.push('住居の経路コスト（定員補正前）: '+homes.join('、'));
+    }
     {const S=shipB(b);if(S){const base=S.base.reduce((x,v)=>x+v,0);L.push(`輸送費: 合計${S.total}/日${base!==S.total?`（コンバインなしなら${base}）`:''}${S.groups.length?' / コンバイン: '+S.groups.map(g=>g.members.map(i=>b.fac[i]).map(f=>`${f.name}(${f.x},${f.y})`).join('+')+` 計${g.total}`+(g.before!==g.total?`（なしなら${g.before}）`:'')).join(' / '):''}`)}}
     L.push('施設: '+b.fac.map((f,fi)=>`${f.name}(${f.x},${f.y}) 稼働${f.rate??'-'}%${shipB(b)?.cost[fi]?' 輸送'+shipB(b).cost[fi]:''} [${f.flows.map(p=>p.name+(p.v>0?'+':'')+p.v).join(' ')}]`+(f.rate!=null&&f.rate<100?`〈人員 ${b.coh.filter(c=>c.fid===f.id&&c.count>0).map(c=>c.name+c.count).join('・')||'なし'}／充足 ${(f.lab||[]).map(a=>a.label+(a.percent??Math.round(100*a.effective/(a.required||1)))+'%').join('・')}〉`:'')).join(' / '));
     const idle=b.coh.filter(c=>c.fid==='0'&&c.count>0);L.push('未配属: '+(idle.map(c=>c.name+'×'+c.count).join('、')||'なし'));
     L.push('在庫: '+(b.res.filter(r=>r.amt>0).map(r=>r.name+r.amt).join('、')||'なし'));
     if(b.pol){const P=b.pol,r=v=>v?`${v.min}〜${v.max}`:'?';L.push(`政策: 戦略変更の無料まで${P.ct??'?'}日`+(P.inc||P.exp?` / 収支見込み（${P.last?new Date(typeof P.last==='number'&&P.last<1e12?P.last*1000:(/^\d+$/.test(P.last)?+P.last*(+P.last<1e12?1000:1):P.last)).toLocaleString('ja-JP'):'時刻不明'}の試算） 収入${r(P.inc)}・支出${r(P.exp)}`+(P.incE||P.expE?`、イベント込み 収入${r(P.incE)}・支出${r(P.expE)}`:''):'')+(P.lim!=null?` / 予想収支 今日あと${P.avail??'?'}/${P.lim}回無料${P.fcost?'（超過'+P.fcost+'）':''}`:''))}
+    L.push(rationText(b),orderText(b),localMap(b));
     L.push('自動売買レート（在庫ありのみ）: '+(b.res.filter(r=>r.amt>0&&(r.psell||r.pbuy)).map(r=>`${r.name}${r.psell?' 売'+r.psell:''}${r.pbuy?' 買'+r.pbuy:''}`).join('、')||'なし'));
     if((b.ev||[]).length)L.push('イベント: '+evText(b));
     L.push('建築候補(手取り/日順): '+suggestions(b).map(s=>`${s.m.name}(${s.x},${s.y})${s.cell}(生産${s.ratio}%・建築費${s.bratio}%) 手取り${Math.round(s.net)} 建築${Math.round(s.cost)}`).join(' / '));
@@ -545,7 +606,7 @@ function aiText(mode,only){
   const r0=all.find(b=>!b.stale)||all[0];if(r0)L.push('','相場（売/買・1000個あたり、↑↓は前日比）: '+r0.res.filter(r=>r.sell||r.buy).map(r=>{const q=r0.snap?.res?.[r.name];const mv=q&&q[1]?((r.sell-q[1])>0?'↑':(r.sell-q[1])<0?'↓':''):'';return `${r.name}${r.sell}/${r.buy}${mv}${q&&q[1]&&r.sell!==q[1]?'(前'+q[1]+')':''}`}).join('、'));
   return L.join('\n');
 }
-const Q="query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){id name level exp next_level_required_exp funds contribution population housing_capacity shipping_cost_map character{name character_id} organization{name cohort_price_ratios{id price_ratio}} terrain{name map_cells} cell_types{id name color shipping_cost} facility_masters{id name category_id size max_placeable_count gain_exp base_build_cost prerequisite_area_level base_population_capacity required_workers{aptitude count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio}} facilities{id facility_id name x y size level is_building required_workers{aptitude count} labor{operating_rate aptitudes{aptitude label required effective percent}} production_flows{name amount computed}} cohorts{cohort_id facility_id name count recruit_cost can_recruit aptitudes{aptitude value}} resources{resource_id name amount sell_rate buy_rate policy_sell_rate policy_buy_rate} events{name effect_text remain_turn importance can_resolve_self cost_summary x y has_location can_resolve_other help_requested locks_facility} policy{expected_income{min max} expected_expense{min max} expected_income_with_events{min max} expected_expense_with_events{min max} last_forecast_at forecast_daily_limit available_forecasts_today forecast_cost days_until_strategy_free}}}";
+const Q=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){id name level exp next_level_required_exp funds contribution population housing_capacity shipping_cost_map character{name character_id} organization{name cohort_price_ratios{id price_ratio}} terrain{name map_cells} cell_types{id name color shipping_cost} facility_masters{id name category_id size max_placeable_count gain_exp base_build_cost prerequisite_area_level base_population_capacity required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio}} facilities{id facility_id name x y size level is_building shipping_active required_workers{aptitude count} labor{operating_rate aptitudes{aptitude label required effective percent}} production_flows{name amount computed}} cohorts{cohort_id facility_id name count recruit_cost can_recruit aptitudes{aptitude value}} resources{resource_id name amount sell_rate buy_rate policy_sell_rate policy_buy_rate} events{name effect_text remain_turn importance can_resolve_self cost_summary x y has_location can_resolve_other help_requested locks_facility} policy{expected_income{min max} expected_expense{min max} expected_income_with_events{min max} expected_expense_with_events{min max} last_forecast_at forecast_daily_limit available_forecasts_today forecast_cost days_until_strategy_free ${RATION_FIELDS} ${STRATEGIES}}}}`;
 const AQ='query GetTerritoryAchievements($territoryId: ID!, $page: Int, $status: Rev2TerritoryAchievementStatusFilter){rev2GetTerritoryAchievements(territory_id:$territoryId,page:$page,status:$status){totalCount items{name condition_text reward_text progress_current progress_target is_cleared is_hidden rank}}}';
 async function fetchAch(id){const all=[];for(let p=1;p<=5;p++){const r=await fetch('/graphql?opname=GetTerritoryAchievements',{method:'POST',credentials:'include',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify({operationName:'GetTerritoryAchievements',variables:{territoryId:id,page:p,status:'UNCLEARED'},query:AQ})});const it=(await r.json())?.data?.rev2GetTerritoryAchievements?.items||[];all.push(...it);if(it.length<50)break}return all}
 // 実績は2026-12-07のAPI変更で別クエリに分離→取得して従来どおり achievements に差し込む
@@ -567,7 +628,8 @@ function copyOut(t,label){const done=()=>msg(label+'をコピーしました（'
 async function runSummary(mode,onlyCur){if(busy)return;busy=true;const list=onlyCur?[cur]:ids.slice();
   try{const sw=LS.get('arc-senbura-sumswitch',false)?{get:()=>active,change:async c=>{await changeChar(c);setActive(c)}}:null;
     const errs=await BRD.refreshAll(list,(k,n)=>msg(`まとめ用に読み込み中 ${k}/${n}…${sw?'（キャラを切り替えて読み、最後に戻します）':'（読み取りのみ）'}`),sw);renderTabs();
-    await copyOut(BRD.aiText(mode,onlyCur?cur:undefined),onlyCur?'この拠点のまとめ（詳細）':mode==='brief'?'全拠点のまとめ（概要）':'全拠点のまとめ（詳細）');
+    const warning=errs.length?'注意: 一部の再取得に失敗。各拠点のデータ取得日時を確認してください。\n':'';
+    await copyOut(warning+BRD.aiText(mode,onlyCur?cur:undefined),onlyCur?'この拠点のまとめ（詳細）':mode==='brief'?'全拠点のまとめ（概要）':'全拠点のまとめ（詳細）');
     if(errs.length)msg('一部読めませんでした: '+errs.join(' / '),1)}
   catch(e){msg('まとめ作成に失敗: '+e.message,1)}busy=false}
 $('#sumsw').checked=LS.get('arc-senbura-sumswitch',false);$('#sumsw').onchange=e=>LS.set('arc-senbura-sumswitch',e.target.checked);
@@ -606,9 +668,9 @@ function paneCell(){
   h+=`<h3>建てる（${opts.filter(o=>!o.full).length}件）</h3>`;
   h+=opts.map((o,i)=>{const m=o.m;const prod=(m.production_materials||[]).map(p=>(resOf(p.resource_id)?.name||'')+Math.round(p.amount*o.pr/100)).join('・');const need=o.need.map(n=>`${esc(n.name)} ${fmt(n.req)}${n.short?`<span class="bad">（不足${fmt(n.short)}→購入${fmt(n.buyCost)}${n.canBuy?'':'・購入不可'}）</span>`:''}`).join('、');
     const cannot=o.full||o.need.some(n=>n.short&&!n.canBuy)||(!isHidden()&&o.total>d.funds);
-    const sd=shipDelta(l=>l.push({key:'new',fid:String(m.id),x,y,size:m.size||1,built:true,active:true}));
+    const sd=shipDelta(l=>l.push({key:'new',fid:String(m.id),x,y,size:m.size||1,built:true,active:true,billable:m.production_materials?.length!==0}));
     return `<div class="card"><div class="row"><b>${esc(m.name)}</b><span class="sub">${esc(o.cat)}${m.size>1?' '+m.size+'×'+m.size:''}</span></div>
-    <div class="sub">${prod?'生産/日 '+esc(prod)+'（×'+o.pr/100+'）・':''}建築費×${o.br/100}${m.gain_exp?'・発展+'+m.gain_exp:''}${m.base_population_capacity?'・定員+'+m.base_population_capacity:''}${sd!=null?'・輸送費 +'+fmt(sd)+'/日（完成後）':''}${(m.required_workers||[]).filter(w=>w.count>0).length?'・人員 '+m.required_workers.filter(w=>w.count>0).map(w=>esc(w.label)+w.count).join(' '):''}</div>
+    <div class="sub">${prod?'生産/日 '+esc(prod)+'（×'+o.pr/100+'）・':''}建築費×${o.br/100}${m.gain_exp?'・発展+'+m.gain_exp:''}${m.base_population_capacity?'・基本定員+'+m.base_population_capacity+'（経路・連結で変動）':''}${sd!=null?'・輸送費 +'+fmt(sd)+'/日（完成後）':''}${(m.required_workers||[]).filter(w=>w.count>0).length?'・人員 '+m.required_workers.filter(w=>w.count>0).map(w=>esc(w.label)+w.count).join(' '):''}</div>
     <div>${need}</div>${m.effect_text?`<details><summary class="sub">効果</summary><div class="sub">${esc(m.effect_text)}</div></details>`:''}
     <div class="row"><span>合計 約<b>${fmt(o.total)}</b>${o.full?' <span class="bad">上限</span>':''}${o.reward?` <span class="bad">要所持品（実績「${esc(o.reward)}」の報酬）</span>`:''}</span><button class="go" data-build="${i}" ${cannot?'disabled':''}>建てる</button></div></div>`}).join('')||'<p class="sub">このマスに建てられる施設はありません（整地すると変わります）。</p>';
   on('[data-build]',b=>b.onclick=()=>{const o=opts[+b.dataset.build];
@@ -674,7 +736,7 @@ function remodelOptions(f,fm){
     if(m.prerequisite_area_level>d.level)continue;
     let ok=true,pr=100,br=100;for(let dy=0;dy<sz;dy++)for(let dx=0;dx<sz;dx++){const ct=String(cellT(f.x+dx,f.y+dy));if(m.allowed_cell_type_ids&&!m.allowed_cell_type_ids.map(String).includes(ct))ok=false;const lc=m.location_conditions?.find(l=>String(l.cell_type_id)===ct);if(lc&&!lc.acceptable)ok=false;if(dx===0&&dy===0&&lc){pr=lc.production_ratio??100;br=lc.building_cost_ratio??100}}
     if(!ok)continue;const full=m.max_placeable_count>0&&(placed[m.id]||0)>=m.max_placeable_count;
-    const sd=shipDelta(l=>{const r=l.find(z=>z.key===String(f.id));if(r)r.fid=String(m.id)});
+    const sd=shipDelta(l=>{const r=l.find(z=>z.key===String(f.id));if(r){r.fid=String(m.id);r.billable=m.production_materials?.length!==0}});
     out.push({m,pr,br,full,special:special.has(String(m.id)),sd});}
   out.sort((a,b)=>(b.special-a.special)||(a.full-b.full)||String(a.m.category_id).localeCompare(String(b.m.category_id))||a.m.base_build_cost-b.m.base_build_cost);
   return out;
@@ -870,9 +932,12 @@ function ratDraft(){const R0=d.policy?.ration;if(!R0)return null;const key=cur+'
 // 資源の1日の増減（施設の生産・消費の合計）
 function netProd(rid){let n=0;for(const f of d.facilities||[]){if(f.is_building)continue;for(const p of f.production_flows||[])if(String(p.resource_id)===String(rid))n+=(p.computed??p.amount)||0}return n}
 // 種類ごと：在庫（人分）、1日に必要な人分、1日に入ってくる人分、何日もつか（リスクありは除く）
+// /page/updates/112。食料と水の不足繰越は別々に計上する。
+function rationFactor(level){const lv=Math.max(1,Number(level)||1);return lv*(lv+1)}
+function rationNeed(r,k){return (Number(r.population)+(Number(k==='FOOD'?r.food_debt:r.water_debt)||0))*rationFactor(r.level)}
 function rationCalc(items,R0){const out={};
   for(const k of ['FOOD','WATER']){const up=k==='FOOD'?R0.food_unit_price:R0.water_unit_price;if(!(up>0))continue;
-    const need=(R0.population+(k==='FOOD'?R0.food_debt:R0.water_debt||0))*Math.max(1,R0.level||1);
+    const need=rationNeed(R0,k);
     let stock=0,supply=0,risky=0;
     for(const i of items.filter(i=>i.ration_type===k)){const per=(i.base_price||0)/up;const usable=(i.store_amount||0)+(i.eat_from_resources?(i.resource_amount||0):0);
       const pr=netProd(i.resource_id);const feeds=i.eat_from_resources||(i.keep_amount||0)>0;
@@ -887,16 +952,28 @@ function paneRation(){
   const dr=ratDraft(),c=rationCalc(dr.items,R0),E=d.policy.expected_ration,E2=d.policy.expected_ration_with_events;
   const dirty=JSON.stringify(dr.items.map(i=>[i.keep_amount,i.eat_from_resources]))!==JSON.stringify([...R0.items].sort((a,b)=>(a.display_order??0)-(b.display_order??0)).map(i=>[i.keep_amount,i.eat_from_resources]));
   const pct=v=>v==null?'-':Math.round(v*100)+'%';
-  let h=`<h3>配給</h3><div class="card"><div>住民 <b>${fmt(R0.population)}</b>人・発展Lv${R0.level}（1人1日 ${R0.level}人分）　予算 ${fmt(R0.funds)}</div>`;
+  let h=`<h3>配給</h3><div class="card"><div>住民 <b>${fmt(R0.population)}</b>人・発展Lv${R0.level}（1人1日 食料・水それぞれ${rationFactor(R0.level)}人分）　予算 ${fmt(R0.funds)}</div>`;
   for(const [k,lab,ic] of [['WATER','水','💧'],['FOOD','食料','🍞']]){const x=c[k];if(!x)continue;
     h+=`<div style="margin-top:4px">${ic}<b>${lab}</b>：在庫 <b>${fmt(x.stock)}</b>人分 ／ 1日 必要 ${fmt(x.need)}・生産 ${fmt(x.supply)} → ${x.days==null?'<b class="good">毎日まかなえる</b>':`<b class="${x.days<3?'bad':''}">あと約${x.days.toFixed(1)}日</b>（尽きたら予算で補填、目安 約${fmt(x.perDayFunds)}/日）`}${x.risky?`<span class="sub">　リスクあり ${fmt(x.risky)}人分</span>`:''}</div>`}
   h+=`<div class="sub" style="margin-top:4px">※日数は専ブラの概算（食料庫＋「所有資源から消費」がオンの在庫÷（必要−毎日の生産）。リスクありは除く）。予算の目安は1人分の単価で計算。${E?'今日の正確な分は下の公式の見込み。':''}</div></div>`;
   const ex=(e,t)=>e?`<div class="card"><b>${t}</b><div>水：不足 ${fmt(e.water_short)}・予算で補填 ${fmt(e.water_compensated)}　食料：不足 ${fmt(e.food_short)}・予算で補填 ${fmt(e.food_compensated)}</div><div class="${(e.hungry||e.thirsty||e.fatigue)?'bad':'sub'}">空腹 ${fmt(e.hungry)}・渇き ${fmt(e.thirsty)}・疲弊 ${fmt(e.fatigue)}　リスクのある物 ${fmt(e.risk_persons)}人分・病気の確率 ${pct(e.risk_probability)}</div></div>`:'';
   h+=ex(E,'今日の見込み（公式の計算）')+(E2&&JSON.stringify(E2)!==JSON.stringify(E)?ex(E2,'イベント込みの見込み'):'');
+  h+=`<div class="ratSave"><b>所有資源から消費</b><button class="go" data-rsave="0" ${dirty?'':'disabled'}>設定だけ保存</button></div>
+    <div class="sub">${dirty?'未保存です。上の公式見込みは保存前の設定です。':'配給に使う資源にチェックを入れてください。'}「設定だけ保存」では食料庫を動かしません。</div>`;
   for(const [k,lab] of [['WATER','水'],['FOOD','食料']]){const its=dr.items.filter(i=>i.ration_type===k);if(!its.length)continue;const up=k==='FOOD'?R0.food_unit_price:R0.water_unit_price;
-    h+=`<h3>${lab}</h3><table><tr><th>資源</th><th>1個</th><th>食料庫</th><th>所有</th><th>生産/日</th><th>維持在庫量</th><th>所有資源から消費</th></tr>${its.map(i=>{const j=dr.items.indexOf(i),pr=netProd(i.resource_id);return `<tr><td>${esc(i.name)}${i.is_risky?' <span class="bad sub">リスク</span>':''}</td><td class="sub">${up>0?(Math.round(i.base_price/up*10)/10)+'人分':'-'}</td><td>${fmt(i.store_amount)}</td><td>${fmt(i.resource_amount)}</td><td class="${pr<0?'bad':'sub'}">${pr?(pr>0?'+':'')+fmt(pr):''}</td><td><input type="number" min="0" style="width:72px" data-rkeep="${j}" value="${i.keep_amount}"></td><td style="text-align:center"><input type="checkbox" data-reat="${j}" ${i.eat_from_resources?'checked':''}></td></tr>`}).join('')}</table>`}
+    h+=`<h3>${lab}</h3><div class="ratList">${its.map(i=>{
+      const j=dr.items.indexOf(i),pr=netProd(i.resource_id),name=esc(i.name);
+      return `<div class="ratItem">
+        <div><b>${name}</b> ${i.is_risky?'<span class="bad">病気のリスクあり</span>':''}
+          <span class="sub">1個＝${up>0?(Math.round(i.base_price/up*10)/10)+'人分':'-'}</span></div>
+        <div class="ratSet">
+          <label><input type="checkbox" data-reat="${j}" aria-label="${name}を所有資源から消費" ${i.eat_from_resources?'checked':''}>所有資源から消費 <b class="${i.eat_from_resources?(i.is_risky?'bad':'good'):'sub'}">${i.eat_from_resources?'オン':'オフ'}</b></label>
+          <label>維持在庫量 <input type="number" min="0" aria-label="${name}の維持在庫量" data-rkeep="${j}" value="${i.keep_amount}"></label>
+        </div>
+        <div class="sub">食料庫 ${fmt(i.store_amount)}　所有 ${fmt(i.resource_amount)}　生産/日 <span class="${pr<0?'bad':''}">${pr>0?'+':''}${fmt(pr)}</span></div>
+      </div>`}).join('')}</div>`}
   h+=`<div class="sub">食料庫：毎日の配給のあと、所有資源から維持在庫量まで補充（食料庫の分は売買・建設に使えません）。足りないときは「所有資源から消費」をオンにした物を割安な順に、次にリスクのある物、最後は予算で補填。</div>
-  <div class="row" style="gap:6px;margin-top:6px"><button data-rreset ${dirty?'':'disabled'}>元に戻す</button><button data-rsave="0" ${dirty?'':'disabled'}>設定だけ保存</button><button class="go" data-rsave="1">保存して食料庫を合わせる</button></div>`;
+  <div class="ratSave"><button data-rreset ${dirty?'':'disabled'}>元に戻す</button><button class="go" data-rsave="0" ${dirty?'':'disabled'}>設定だけ保存</button><button data-rsave="1">保存して食料庫を合わせる</button></div>`;
   h+=ratPeople();
   on('[data-rkeep]',el=>el.onchange=()=>{dr.items[+el.dataset.rkeep].keep_amount=Math.max(0,Math.floor(+el.value||0));renderSide()});
   on('[data-reat]',el=>el.onchange=()=>{dr.items[+el.dataset.reat].eat_from_resources=el.checked;renderSide()});
