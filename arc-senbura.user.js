@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.9.1
+// @version      0.9.2
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -181,18 +181,48 @@ const app=$('#app');
 const msg=(t,err)=>{$('#msg').textContent=t||'';$('#msg').style.color=err?'#ff8a72':'#f0c27a'};
 
 // ---------- 読み込み ----------
+// 戦略名は任意。非操作キャラの空データは「自動売買なし」と区別する。
+function policyReady(t){
+  const p=t?.policy;
+  return t?.is_owner!==false&&Array.isArray(p?.strategies)&&Array.isArray(p.resource_masters)&&p.resource_masters.length>0&&
+    p.strategies.every(s=>s?.id!=null&&s.is_active!=null&&Array.isArray(s.resource_settings));
+}
+function strategyTitle(s){return s?(s.name?.trim()||'名前なしの戦略'):'自動売買なし'}
 async function load(id,{switchChar,keepMsg}={}){
-  cur=String(id);busy=true;renderTabs();const prev=$('#msg').textContent;if(!keepMsg)msg('読み込み中…');
+  const target=String(id),prev=$('#msg').textContent;
+  const read=async()=>{
+    const t=await fetchDetail(target);
+    if(!t||String(t.id)!==target)throw new Error('拠点の取得結果が一致しません');
+    return t;
+  };
+  // 通信中は前の拠点とその編集内容を組で保持し、成功したときだけ入れ替える。
+  busy=true;$('#pane').inert=true;if(!keepMsg)msg('読み込み中…');
   try{
-    let t=await fetchDetail(cur);
-    if(switchChar&&t.character?.character_id&&t.character.character_id!==active){
-      await changeChar(t.character.character_id);setActive(t.character.character_id);await sleep(400);t=await fetchDetail(cur);
+    let t=await read();
+    const cid=t.character?.character_id;
+    const switching=switchChar&&cid&&(cid!==active||t.is_owner===false||!t.policy);
+    if(switching){
+      await changeChar(cid);setActive(cid);await sleep(400);t=await read();
     }
-    d=t;d.__ts=Date.now();names[cur]={name:t.name,char:t.character?.name,cid:t.character?.character_id,expc:t.contribution==null};LS.set('arc-senbura-names',names);setTimeout(()=>trackEvents(cur,t),0);
-    if(!view.init||view.id!==cur){centerHQ();view.id=cur;view.init=1}
+    // 切替反映前に戦略が空で返ることを考慮し、読み取りだけを一度再試行する。
+    if((switching||(tab==='pol'&&(t.is_owner===true||cid===active)))&&
+       (!policyReady(t)||!t.policy.strategies.some(s=>s.is_active))){
+      await sleep(450);t=await read();
+    }
+    if(cid&&t.character?.character_id!==cid)throw new Error('キャラが一致しません');
+    if(t.is_owner===true&&cid&&policyReady(t))setActive(cid);
+    if(cur!==target){moveMode=null;sel=null}
+    cur=target;d=t;d.__ts=Date.now();
+    names[target]={name:t.name,char:t.character?.name,cid,expc:t.contribution==null};
+    LS.set('arc-senbura-names',names);setTimeout(()=>trackEvents(target,t),0);
+    if(!view.init||view.id!==target){centerHQ();view.id=target;view.init=1}
     if(keepMsg)msg(prev);else msg(isHidden()?'このキャラは操作キャラではないので、予算・人材・資源が隠れています。上の「タブでキャラも切替」をオンにするか、操作時に自動で切り替えます。':'');
-  }catch(e){msg('読み込み失敗: '+e.message,1)}
-  busy=false;renderAll();
+    return true;
+  }catch(e){
+    if(!d)cur=target;
+    msg('読み込み失敗: '+e.message+(d?'（前の表示を維持しています）':''),1);
+    return false;
+  }finally{busy=false;$('#pane').inert=false;renderAll()}
 }
 const isHidden=()=>d&&d.character?.character_id!==active&&!(d.funds>0);
 async function ensureOwner(){
@@ -407,7 +437,7 @@ function renderTabs(){
   // スマホは長押しで名前変更
   R.querySelectorAll('[data-tab]').forEach(b=>{let t=null;b.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')return;t=setTimeout(()=>{t=null;b.__lp=1;rename(b.dataset.tab)},600)});const cl=()=>{if(t){clearTimeout(t);t=null}};b.addEventListener('pointerup',cl);b.addEventListener('pointercancel',cl);b.addEventListener('pointerleave',cl);b.addEventListener('contextmenu',cl);b.style.webkitTouchCallout='none';b.style.userSelect='none'});
 R.querySelectorAll('[data-tab]').forEach(b=>b.oncontextmenu=e=>{e.preventDefault();const i=b.dataset.tab;const tn=LS.get('arc-senbura-tabnames',{});ask('タブの名前（空にすると元に戻ります）',{input:tn[i]||''}).then(async v=>{if(v===null)return;if(v.trim())tn[i]=v.trim().slice(0,20);else delete tn[i];LS.set('arc-senbura-tabnames',tn);renderTabs()});});
-  R.querySelectorAll('[data-tab]').forEach(b=>b.onclick=async()=>{if(b.__lp){b.__lp=0;return}if(busy)return;await load(b.dataset.tab,{switchChar:autoSwitch});followPage()});
+  R.querySelectorAll('[data-tab]').forEach(b=>b.onclick=async()=>{if(b.__lp){b.__lp=0;return}if(busy)return;if(await load(b.dataset.tab,{switchChar:autoSwitch}))followPage()});
   const ta=R.querySelector('#tmpAdd');if(ta)ta.onclick=()=>{if(cur&&!ids.includes(cur)){ids.push(cur);LS.set('arc-board-ids',ids)}renderTabs()};
   $('#addTab').onclick=()=>{ask('拠点番号（/territory/○○ の数字。いくつか入れるときは空白やカンマで区切る）',{input:''}).then(v=>{const ns=(String(v||'').match(/\d+/g)||[]).map(n=>String(+n));let add=0;for(const n of ns)if(!ids.includes(n)){ids.push(n);add++}if(add){LS.set('arc-board-ids',ids);renderTabs()}});};
   if(d){$('#stat').innerHTML=`${esc(d.name)}（${esc(d.character?.name)}）　Lv<b>${d.level}</b> ${fmt(d.exp)}/${fmt(d.next_level_required_exp)}　予算 <b class="${isHidden()?'bad':''}">${isHidden()?'非表示':fmt(d.funds)}</b>　住民 <b>${fmt(d.population)}/${fmt(d.housing_capacity)}</b>${d.pending_achievement_clears?.length?`　<button id="achNew" class="go" style="min-height:24px;padding:0 8px">★未読実績 ${d.pending_achievement_clears.length}</button>`:''}`;const an=R.querySelector('#achNew');if(an)an.onclick=()=>{tab='ach';renderSide()}
@@ -426,15 +456,24 @@ $('#close').onclick=()=>{app.classList.remove('on');document.documentElement.sty
 $('#open').onclick=openApp;
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&moveMode){moveMode=null;msg('移設をやめました');draw();return}if(e.key==='Escape'&&app.classList.contains('on'))$('#close').click();if(e.altKey&&(e.key==='a'||e.key==='A'))openApp()});
 // 後ろの公式ページも同じ拠点へ（SPA遷移。できなければ再読込して専ブラを開き直す）
-function followPage(){if(!cur)return;const url='/territory/'+cur;if(location.pathname===url)return;
+let followTimer;
+function followPage(){
+  clearTimeout(followTimer);
+  const id=cur,url='/territory/'+id;
+  if(!id||location.pathname===url)return;
+  const fallback=()=>{
+    if(cur===id&&!busy&&app.classList.contains('on')&&location.pathname!==url)
+      location.assign(url+(tab==='pol'?'#senbura-pol':'#senbura'));
+  };
   const r=window.next&&window.next.router;
-  if(r&&typeof r.push==='function'){try{r.push(url);setTimeout(()=>{if(location.pathname!==url)location.assign(url+'#senbura')},2500);return}catch(e){}}
-  location.assign(url+'#senbura')}
+  if(r&&typeof r.push==='function'){try{r.push(url);followTimer=setTimeout(fallback,2500);return}catch(e){}}
+  fallback();
+}
 function openApp(){app.classList.add('on');document.documentElement.style.overflow='hidden';
   const here=(location.pathname.match(/territory\/(\d+)/)||[])[1];
   // 開いたページの拠点は、操作キャラの領地なら自動でタブに追加。他人の領地は見るだけ（「＋タブに追加」で登録）
   const first=cur||here||ids[0];renderTabs();fit();
-  if(first&&!d)load(first,{switchChar:false});else if(!first)msg('右上の「＋」で拠点番号を追加してください。');}
+  if(first&&!d&&!busy)load(first,{switchChar:false});else if(!first)msg('右上の「＋」で拠点番号を追加してください。');}
 
 
 // ---------- 領地ボードのまとめ（コピペ用）。arc-board.user.js から移植、データは同じ localStorage(arc-board-v1) を共有 ----------
@@ -1001,10 +1040,15 @@ M.changeNpc=data=>gql('Rev2ChangeTerritorySupportNpc','mutation Rev2ChangeTerrit
 const RSK=['resource_id','auto_sell','max_unsellable','limit_sell_order','auto_buy','max_buyable','limit_buy_order'];
 const normRS=list=>{const m=new Map((list||[]).map(r=>[String(r.resource_id),r]));return (d.policy?.resource_masters||[]).map(rm=>{const r=m.get(String(rm.id))||{};return {resource_id:String(rm.id),auto_sell:!!r.auto_sell,max_unsellable:r.max_unsellable|0,limit_sell_order:r.limit_sell_order|0,auto_buy:!!r.auto_buy,max_buyable:r.max_buyable|0,limit_buy_order:r.limit_buy_order|0}})};
 const sigRS=list=>JSON.stringify(normRS(list).filter(r=>r.auto_sell||r.auto_buy));
-let pol=null; // {for, sid, name, rs, onlyOn}
-function polState(){const P=d.policy;const key=cur+':'+d.__ts;
-  if(!pol||pol.for!==cur){const a=P.strategies.find(s=>s.is_active);pol={for:cur,sid:a?a.id:'none',name:a?.name||'',rs:normRS(a?.resource_settings),onlyOn:false}}
-  return pol}
+let pol=null;
+function polState(){
+  const P=d.policy;
+  if(!pol||pol.for!==cur||pol.source!==P){
+    const a=P.strategies.find(s=>s.is_active);
+    pol={for:cur,source:P,sid:a?String(a.id):'none',name:a?.name||'',rs:normRS(a?.resource_settings),onlyOn:false};
+  }
+  return pol;
+}
 // ---------- 配給（人口の食料・水の消費。/page/updates/111） ----------
 M.ration=data=>gql('Rev2UpdateTerritoryRationSettings','mutation Rev2UpdateTerritoryRationSettings($data: Rev2UpdateTerritoryRationSettingsInput!) {\n  rev2UpdateTerritoryRationSettings(data: $data)\n}',{data}).then(x=>x.rev2UpdateTerritoryRationSettings);
 let rat=null;
@@ -1069,18 +1113,19 @@ function ratPeople(){const cs=(d.cohorts||[]);const sum=k=>cs.reduce((a,c)=>a+(c
   if(!(H||T||F||W2))return '<p class="sub">空腹・渇き・疲弊・衰弱の人はいません。</p>';
   return `<div class="card bad">空腹 ${H}・渇き ${T}・疲弊 ${F}・衰弱 ${W2}<div class="sub">${cs.filter(c=>c.hungry_count||c.thirsty_count||c.fatigued_count||c.weakened_count).map(c=>esc(c.name)+(c.facility_id&&String(c.facility_id)!=='0'?'（配属）':'')+' '+[c.hungry_count&&'空腹'+c.hungry_count,c.thirsty_count&&'渇き'+c.thirsty_count,c.fatigued_count&&'疲弊'+c.fatigued_count,c.weakened_count&&'衰弱'+c.weakened_count].filter(Boolean).join('・')).join('、')}</div></div>`}
 function panePol(){
-  const P=d.policy;if(!P)return '<p class="bad">操作キャラではないので自動売買の設定が見えません。↻（タブでキャラも切替をオン）で読み直してください。</p>';
+  const P=d.policy;
+  if(String(d.id)!==cur||!policyReady(d))return '<p class="bad">この拠点の戦略を取得できませんでした。「タブでキャラも切替」をオンにして ↻ で再取得してください。</p>';
   const st=polState(),active=P.strategies.find(s=>s.is_active);
   const isNone=st.sid==='none',isNew=st.sid==='new';
   const effChanged=(isNone?'[]':sigRS(st.rs))!==(active?sigRS(active.resource_settings):'[]');
   const free=P.days_until_strategy_free<=0;const mode=effChanged?(free?'free':'paid'):'none';
-  const orig=isNone||isNew?null:P.strategies.find(s=>s.id===st.sid);
-  const dirty=isNew||isNone?(isNone?!!active:true):(st.name!==orig?.name||sigRS(st.rs)!==sigRS(orig?.resource_settings)||!orig?.is_active);
+  const orig=isNone||isNew?null:P.strategies.find(s=>String(s.id)===st.sid);
+  const dirty=isNew||isNone?(isNone?!!active:true):(st.name!==(orig?.name||'')||sigRS(st.rs)!==sigRS(orig?.resource_settings)||!orig?.is_active);
   const rn=id=>(P.resource_masters.find(m=>String(m.id)===String(id))||{}).name||('資源'+id);
   let h=`<h3>自動売買（定期取引）</h3>
-  <div class="card"><div>使用中：<b>${esc(active?.name||'自動売買なし')}</b></div>
+  <div class="card"><div>使用中：<b>${esc(strategyTitle(active))}</b>${active?'（売却 '+active.resource_settings.filter(r=>r.auto_sell).length+'件・購入 '+active.resource_settings.filter(r=>r.auto_buy).length+'件）':''}</div>
   <div class="sub">${free?`<span class="good">いまは無料で変更できます</span>`:`変更は ${fmt(P.strategy_change_cost)} 予算（無料まであと${P.days_until_strategy_free}日）`}　無料期間 ${P.strategy_free_period_days}日${P.strategy_change_grace_days_remaining>0?'・猶予あと'+P.strategy_change_grace_days_remaining+'日':''}</div></div>
-  <div class="row" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><select id="polSel"><option value="none" ${isNone?'selected':''}>自動売買なし</option><option value="new" ${isNew?'selected':''}>（新規戦略）</option>${P.strategies.map(s=>`<option value="${esc(s.id)}" ${st.sid===s.id?'selected':''}>${esc(s.name)}${s.is_active?'（選択中）':''}</option>`).join('')}</select>
+  <div class="row" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><select id="polSel"><option value="none" ${isNone?'selected':''}>自動売買なし</option><option value="new" ${isNew?'selected':''}>（新規戦略）</option>${P.strategies.map(s=>`<option value="${esc(s.id)}" ${st.sid===String(s.id)?'selected':''}>${esc(strategyTitle(s))}${s.is_active?'（選択中）':''}</option>`).join('')}</select>
   ${isNone?'':`<input id="polName" style="width:160px" maxlength="30" placeholder="戦略名（30字まで）" value="${esc(st.name)}">`}
   ${!isNone&&!isNew&&!orig?.is_active?`<button class="ng" data-poldel>削除</button>`:''}</div>`;
   if(!isNone){
@@ -1096,7 +1141,7 @@ function panePol(){
   const costTxt=mode==='paid'?`<span class="bad">予算 ${fmt(P.strategy_change_cost)} かかります</span>`:mode==='free'?'<span class="good">無料で変更</span>':'<span class="sub">取引内容は変わらない（無料）</span>';
   h+=`<div class="row" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><span>${dirty?costTxt:''}</span><span><button data-polreset>元に戻す</button> <button class="go" data-polgo ${dirty?'':'disabled'}>この戦略を適用</button></span></div>
   <p class="sub">レートは1個あたりの予算（公式と同じ表示）。適用すると今の戦略として使われます。</p>`;
-  on('#polSel',s=>s.onchange=()=>{const v=s.value;if(v==='none'||v==='new'){st.sid=v;st.name='';st.rs=normRS([])}else{const x=P.strategies.find(z=>z.id===v);st.sid=v;st.name=x.name;st.rs=normRS(x.resource_settings)}renderSide()});
+  on('#polSel',s=>s.onchange=()=>{const v=s.value;if(v==='none'||v==='new'){st.sid=v;st.name='';st.rs=normRS([])}else{const x=P.strategies.find(z=>String(z.id)===v);st.sid=v;st.name=x.name||'';st.rs=normRS(x.resource_settings)}renderSide()});
   on('#polName',i=>i.oninput=()=>{st.name=i.value;const b=R.querySelector('[data-polgo]');if(b&&i.value.trim()!==(orig?.name||''))b.disabled=false});
   on('#polOn',c=>c.onchange=()=>{st.onlyOn=c.checked;renderSide()});
   const row=id=>st.rs.find(r=>r.resource_id===String(id));
@@ -1104,7 +1149,7 @@ function panePol(){
   on('[data-pn]',i=>i.onchange=()=>{row(i.dataset.pn)[i.dataset.k]=Math.max(0,Math.trunc(+i.value||0));renderSide()});
   on('[data-pr]',i=>i.onchange=()=>{row(i.dataset.pr)[i.dataset.k]=Math.max(0,Math.round((+i.value||0)*1000));renderSide()});
   on('[data-polreset]',b=>b.onclick=()=>{pol=null;renderSide()});
-  on('[data-poldel]',b=>b.onclick=()=>{ask(`${d.name}\n戦略「${orig.name}」を削除します。元に戻せません。\n\nよろしいですか？`).then(async ok=>{if(!ok)return;act('戦略削除',async()=>{const r=await M.deleteStrategy({territory_id:cur,strategy_id:st.sid});pol=null;return r})});});
+  on('[data-poldel]',b=>b.onclick=()=>{ask(`${d.name}\n戦略「${strategyTitle(orig)}」を削除します。元に戻せません。\n\nよろしいですか？`).then(async ok=>{if(!ok||cur!==st.for||d?.policy!==P||pol!==st)return;act('戦略削除',async()=>{const r=await M.deleteStrategy({territory_id:st.for,strategy_id:st.sid});pol=null;return r})});});
   on('[data-polgo]',b=>b.onclick=()=>{
     const name=$('#polName')?.value?.trim()??'';if(!isNone&&name.length>30)return msg('戦略名は30文字以内で',1);
     const on_=isNone?[]:st.rs.filter(r=>r.auto_sell||r.auto_buy);
@@ -1112,7 +1157,8 @@ function panePol(){
     const cost=mode==='paid'?`\n\n⚠ 予算 ${fmt(P.strategy_change_cost)} を消費します。`:mode==='free'?'\n\n費用：無料':'';
     if(mode==='paid'&&!isHidden()&&d.funds<P.strategy_change_cost)return msg('予算が不足しています',1);
     ask(`${d.name}\n${isNone?'自動売買をやめます':`戦略「${name||'（名前なし）'}」を適用します`}\n${lines}${cost}\n\nよろしいですか？`).then(async ok=>{if(!ok)return;
-    act('自動売買',async()=>{const r=await M.applyStrategy({territory_id:cur,strategy_id:st.sid,name:isNone||name===''?null:name,resource_settings:isNone?[]:st.rs,allow_paid:mode==='paid'});pol=null;return r})});});
+    if(cur!==st.for||d?.policy!==P||pol!==st)return msg('拠点または戦略が切り替わったため中止しました',1);
+    act('自動売買',async()=>{const r=await M.applyStrategy({territory_id:st.for,strategy_id:st.sid,name:isNone||name===''?null:name,resource_settings:isNone?[]:st.rs,allow_paid:mode==='paid'});pol=null;return r})});});
   return h;
 }
 // ---------- サポートNPC ----------
@@ -1177,5 +1223,6 @@ function updGo(){const cm=location.pathname.match(/r2p\d+/);const b=$('#goTerr')
   if(!hit){b.style.display='none';return}b.style.display='block';b.textContent=(hit[1].char||hit[1].name)+'の領地へ';
   b.onclick=async()=>{b.disabled=true;try{if(hit[1].cid!==active){await changeChar(hit[1].cid);setActive(hit[1].cid)}}catch(e){b.disabled=false;b.textContent='キャラ切替に失敗しました';return}location.assign('/territory/'+hit[0]+'#senbura')}}
 updGo();{let lh=location.href;setInterval(()=>{if(location.href!==lh){lh=location.href;updGo()}},1000)}
+if(location.hash==='#senbura-pol')tab='pol';
 if(/#senbura/.test(location.hash))openApp();
 })();
