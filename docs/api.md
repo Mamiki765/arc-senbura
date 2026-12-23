@@ -32,6 +32,15 @@
 - `AcknowledgeTerritoryAchievementClears{territory_id, ids}`, `SetTerritoryAchievementFavorite{territory_id, achievement_id, is_favorite}`
 - `rev2UpdateTerritoryRationSettings(data:{territory_id, adjust_store, items[{resource_id, keep_amount, eat_from_resources}]})`（配給の設定）
 
+## アイテムで置く施設（市長公邸など、12/24確認）
+- 建築できない施設は `facility_masters.can_buy=false`（市長公邸、NPCハウス）。アイテムを持っていても false のまま。`BulkBuild` で送ると「建築できない施設です」になる。
+- 一覧: `rev2ShopGetMyList(character_id: String!, input: Rev2ShopMySearchConditionInput!, page: Int!){max_count items{id name use_type use_param unusable_reason is_item_locked master{id}}}`。消耗品ほかは `input.category="OTHERS"`（ほかの検索条件も省かずに送っている。形は専ブラの `fetchFacilityItems`）。
+  - 施設のアイテムは `use_type="gain_t_facility"`、`use_param`=施設マスタid。
+  - `max_count` はページ数。page は1から。最後を超えたページを頼むと、中身の一部が重なって返る。
+  - 操作中のキャラの分だけ。ほかのキャラは「キャラクター選択が正しくありません。」。
+- 使う: mutation `UseItem($data: Rev2UseItemInput!){rev2UseItem(data:$data)}`、`{character_id, item_id, params:[x, y]}`（x, y は文字列）→ 文字列。費用なしで即完成。アイテムは無くなる。
+- 公式の画面は置く前に `rev2GetTerritoryFacilityForItemGain(character_id, item_id){id name size}` も読む。
+
 ## 画面のラベルとの対応（定期取引）
 - 売: 自動売却／十分確保量 = max_unsellable／売却最低レート = limit_sell_order/1000
 - 買: 自動購入／最低確保量 = max_buyable／購入最高レート = limit_buy_order/1000
