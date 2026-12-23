@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.9.2
+// @version      0.9.3
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -61,7 +61,21 @@ const M={
   cohorts:data=>gql('Rev2TradeTerritoryCohorts','mutation Rev2TradeTerritoryCohorts($data: Rev2TradeTerritoryCohortsInput!) { rev2TradeTerritoryCohorts(data: $data) }',{data}).then(d=>d.rev2TradeTerritoryCohorts),
   remodel:data=>gql('Rev2RemodelTerritoryFacility','mutation Rev2RemodelTerritoryFacility($data: Rev2RemodelTerritoryFacilityInput!) { rev2RemodelTerritoryFacility(data: $data) { message level_change_message } }',{data}).then(d=>{const r=d.rev2RemodelTerritoryFacility;return [r.message,r.level_change_message].filter(Boolean).join(' ')}),
   resources:data=>gql('Rev2TradeTerritoryResources','mutation Rev2TradeTerritoryResources($data: Rev2TradeTerritoryResourcesInput!) { rev2TradeTerritoryResources(data: $data) }',{data}).then(d=>d.rev2TradeTerritoryResources),
+  useItem:data=>gql('UseItem','mutation UseItem($data: Rev2UseItemInput!) { rev2UseItem(data: $data) }',{data}).then(d=>d.rev2UseItem),
 };
+// 施設を置くアイテム（キャラシートの「アイテム＞消耗品ほか」、使うと置ける）。操作中のキャラの分だけ読める。
+// 最後のページを超えると中身が重なって返るので、max_count（ページ数）までで止める。
+async function fetchFacilityItems(cid){
+  const input={category:'OTHERS',rarity:[],slot:[],range:[],element:[],orders:[],is_collected:null,name:'',description:'',effect:'',is_marked:null,is_locked:null,has_use_effect:null,trade_restriction_mode:null,trade_restrictions:[],trade_restriction_include_attached:false,sell_price_min:null,sell_price_max:null};
+  const q='query ShopGetMyList($character_id: String!, $input: Rev2ShopMySearchConditionInput!, $page: Int!){rev2ShopGetMyList(character_id:$character_id,input:$input,page:$page){max_count items{id name use_type use_param unusable_reason is_item_locked}}}';
+  const all=new Map();
+  for(let page=1,last=1;page<=last&&page<=30;page++){
+    const l=(await gql('ShopGetMyList',q,{character_id:cid,input,page})).rev2ShopGetMyList;
+    last=l?.max_count||1;
+    for(const i of l?.items||[])if(i.use_type==='gain_t_facility')all.set(String(i.id),i);
+  }
+  return [...all.values()];
+}
 
 // ---------- 状態 ----------
 const LS={get:(k,d)=>{try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
@@ -214,7 +228,7 @@ async function load(id,{switchChar,keepMsg}={}){
     if(cur!==target){moveMode=null;sel=null}
     cur=target;d=t;d.__ts=Date.now();
     names[target]={name:t.name,char:t.character?.name,cid,expc:t.contribution==null};
-    LS.set('arc-senbura-names',names);setTimeout(()=>trackEvents(target,t),0);
+    LS.set('arc-senbura-names',names);setTimeout(()=>trackEvents(target,t),0);loadFacilityItems();
     if(!view.init||view.id!==target){centerHQ();view.id=target;view.init=1}
     if(keepMsg)msg(prev);else msg(isHidden()?'このキャラは操作キャラではないので、予算・人材・資源が隠れています。上の「タブでキャラも切替」をオンにするか、操作時に自動で切り替えます。':'');
     return true;
@@ -223,6 +237,15 @@ async function load(id,{switchChar,keepMsg}={}){
     msg('読み込み失敗: '+e.message+(d?'（前の表示を維持しています）':''),1);
     return false;
   }finally{busy=false;$('#pane').inert=false;renderAll()}
+}
+// 拠点を読むたびに裏で読み直す。地図の操作は待たせない。
+let facItems=null;
+async function loadFacilityItems(){
+  const cid=d?.character?.character_id;
+  if(!cid||cid!==active){facItems=null;return}
+  const me=facItems={cid,list:facItems?.cid===cid?facItems.list:null,err:''};
+  try{me.list=await fetchFacilityItems(cid)}catch(e){me.list=null;me.err=e.message}
+  if(facItems===me&&tab==='cell'&&sel&&!occ().has(sel.y*W()+sel.x))renderSide();
 }
 const isHidden=()=>d&&d.character?.character_id!==active&&!(d.funds>0);
 async function ensureOwner(){
@@ -319,19 +342,19 @@ function buildOptions(x,y){
   const o=occ(),out=[];const placed={};for(const f of d.facilities)placed[f.facility_id]=(placed[f.facility_id]||0)+1;
   for(const m of d.facility_masters){
     if(m.prerequisite_area_level>d.level)continue;if(String(m.id)==='1')continue;
+    if(m.can_buy===false)continue; // アイテムで置く施設やNPCの家は建築できない
     const s=m.size||1;let ok=true,cond=null;
     for(let dy=0;dy<s&&ok;dy++)for(let dx=0;dx<s&&ok;dx++){const X=x+dx,Y=y+dy;if(X>=W()||Y>=H()||o.has(Y*W()+X)){ok=false;break}
       const ct=String(cellT(X,Y));if(m.allowed_cell_type_ids&&!m.allowed_cell_type_ids.map(String).includes(ct))ok=false;
       const lc=m.location_conditions?.find(l=>String(l.cell_type_id)===ct);if(lc&&!lc.acceptable)ok=false;if(dx===0&&dy===0)cond=lc}
     if(!ok)continue;
     const full=m.max_placeable_count>0&&(placed[m.id]||0)>=m.max_placeable_count;
-    const reward=rewardFac[m.name]||null;
     const br=cond?.building_cost_ratio??100;
     const need=[{rid:'0',name:'予算',req:Math.trunc((m.base_build_cost*br+99)/100)}].concat((m.building_materials||[]).map(b=>({rid:String(b.resource_id),name:resOf(b.resource_id)?.name||('資源'+b.resource_id),req:Math.trunc((b.amount*br+99)/100)})));
     let buy=0;for(const n of need){if(n.rid==='0'){n.have=d.funds;continue}const r=resOf(n.rid);n.have=r?.amount??0;n.short=Math.max(0,n.req-n.have);if(n.short){n.buyCost=Math.ceil(n.short*(r?.buy_rate||0)/1000);n.canBuy=!!r?.can_buy;buy+=n.buyCost}}
-    out.push({m,cond,br,pr:cond?.production_ratio??100,need,buy,total:need[0].req+buy,full,reward,cat:d.facility_categories?.find(c=>String(c.id)===String(m.category_id))?.name||''});
+    out.push({m,cond,br,pr:cond?.production_ratio??100,need,buy,total:need[0].req+buy,full,cat:d.facility_categories?.find(c=>String(c.id)===String(m.category_id))?.name||''});
   }
-  out.sort((a,b)=>((a.full||!!a.reward)-(b.full||!!b.reward))||String(a.m.category_id).localeCompare(String(b.m.category_id))||a.total-b.total);
+  out.sort((a,b)=>(a.full-b.full)||String(a.m.category_id).localeCompare(String(b.m.category_id))||a.total-b.total);
   return out;
 }
 
@@ -772,6 +795,33 @@ function hiringSection(w,need,pool,st,asg,changed){
   const note=pending?'人材タブに編集中の募集・退去があります。':changed||idle.length?'先に未配属の人を配置して保存してください。':'募集後はこの施設に戻って配置を保存してください。';
   return h+'<div class="sub">'+note+'</div>';
 }
+// 持っているアイテムで施設を置く（市長公邸など）
+function itemSection(x,y){
+  const own=facItems&&facItems.cid===d.character?.character_id?facItems:null;
+  const placed=id=>d.facilities.filter(f=>String(f.facility_id)===String(id)).length;
+  const isFull=m=>m.max_placeable_count>0&&placed(m.id)>=m.max_placeable_count;
+  const groups=new Map();
+  for(const i of own?.list||[]){const k=String(i.use_param);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(i)}
+  const cards=[...groups].map(([id,items])=>{
+    const it=items.find(i=>!i.unusable_reason)||items[0],m=fmOf(id);
+    const chk=m?moveCheck({facility_id:id,size:m.size||1},x,y):null;
+    const why=it.unusable_reason||(!m?'この拠点では置く条件が分かりません。公式の画面で使ってください':
+      m.prerequisite_area_level>d.level?`拠点Lv${m.prerequisite_area_level}が必要です`:isFull(m)?'この拠点ではもう上限まで置いています':chk.ok?'':chk.why);
+    const sd=m&&!why?shipDelta(l=>l.push({key:'new',fid:id,x,y,size:m.size||1,built:true,active:true,billable:m.production_materials?.length!==0})):null;
+    const info=[m?.gain_exp?'発展+'+m.gain_exp:'',m?.base_population_capacity?'基本定員+'+m.base_population_capacity+'（経路・連結で変動）':'',sd!=null?'輸送費 '+(sd>=0?'+':'')+fmt(sd)+'/日':''].filter(Boolean).join('・');
+    if(!why)on('[data-useitem]',b=>{if(b.dataset.useitem===String(it.id))b.onclick=()=>{
+      const cid=own.cid;
+      ask(`${d.name}\n(${x},${y}) に「${it.name}」をアイテムで置きます。\n${info?info+'\n':''}費用 予算・資材ともなし\n所持品「${it.name}」を1個使います（元に戻せません）。\n\nよろしいですか？`).then(ok=>{if(!ok)return;
+        act('アイテムで置く',()=>M.useItem({character_id:cid,item_id:String(it.id),params:[String(x),String(y)]}))})}});
+    return `<div class="card"><div class="row"><b>${esc(it.name)}</b><span class="sub">所持 ${items.length}個${it.is_item_locked?'・ロック中':''}</span></div>${info?`<div class="sub">${esc(info)}</div>`:''}
+    ${m?.effect_text?`<details><summary class="sub">効果</summary><div class="sub">${esc(m.effect_text)}</div></details>`:''}
+    <div class="row"><span>${why?`<span class="bad">${esc(why)}</span>`:'費用なし・アイテムを1個使用'}</span><button class="go" data-useitem="${esc(it.id)}" ${why?'disabled':''}>置く</button></div></div>`});
+  // 持っていない（または確かめられない）報酬施設は、手に入れ方だけ知らせる
+  const rest=d.facility_masters.filter(m=>m.can_buy===false&&rewardFac[m.name]&&!groups.has(String(m.id))&&!isFull(m));
+  const state=!own?'持っているかは、操作キャラに切り替えると分かります':own.err?'所持品を読めませんでした（'+own.err+'）。↻ で読み直せます':!own.list?'所持品を確認中…':'未所持';
+  const notes=rest.map(m=>`<div class="sub">${esc(m.name)}：実績「${esc(rewardFac[m.name])}」の報酬アイテムで置きます（${esc(state)}）</div>`);
+  return cards.length||notes.length?`<h3>アイテムで置く</h3>${cards.join('')}${notes.join('')}`:'';
+}
 function paneCell(){
   if(!sel)return '<p class="sub">地図のマスをクリックすると、ここに建築・整地・人員配置が出ます。<br>ホイールで拡大縮小、ドラッグで移動、⌂で司令部へ。</p>';
   const {x,y}=sel,ct=ctOf(cellT(x,y)),f=occ().get(y*W()+x);
@@ -782,6 +832,7 @@ function paneCell(){
   if(sn?.selected){h+=`<div class="card"><div class="row"><span>サポートNPC「${esc(sn.selected.name)}」の家${sn.house?` 現在(${sn.house.x}, ${sn.house.y})`:'（未設置）'}</span><button data-npchere>ここへ${sn.house?'移す':'置く'}</button></div><div class="sub">効果範囲 周囲${sn.selected.effect_range??'-'}マス・設置/移動は無料</div></div>`;
     on('[data-npchere]',b=>b.onclick=()=>{ask(`${d.name}\nサポートNPC「${sn.selected.name}」の家を (${x},${y}) に${sn.house?'移します（現在 '+sn.house.x+','+sn.house.y+'）':'置きます'}。\n必要予算 無料\n\nよろしいですか？`).then(async ok=>{if(!ok)return;
       act('NPCハウス',()=>M.npcHouse({territory_id:cur,x,y}))});})}
+  h+=itemSection(x,y);
   // 建築
   const opts=buildOptions(x,y);
   h+=`<h3>建てる（${opts.filter(o=>!o.full).length}件）</h3>`;
@@ -791,10 +842,10 @@ function paneCell(){
     return `<div class="card"><div class="row"><b>${esc(m.name)}</b><span class="sub">${esc(o.cat)}${m.size>1?' '+m.size+'×'+m.size:''}</span></div>
     <div class="sub">${prod?'生産/日 '+esc(prod)+'（×'+o.pr/100+'）・':''}建築費×${o.br/100}${m.gain_exp?'・発展+'+m.gain_exp:''}${m.base_population_capacity?'・基本定員+'+m.base_population_capacity+'（経路・連結で変動）':''}${sd!=null?'・輸送費 +'+fmt(sd)+'/日（完成後）':''}${(m.required_workers||[]).filter(w=>w.count>0).length?'・人員 '+m.required_workers.filter(w=>w.count>0).map(w=>esc(w.label)+w.count).join(' '):''}</div>
     <div>${need}</div>${m.effect_text?`<details><summary class="sub">効果</summary><div class="sub">${esc(m.effect_text)}</div></details>`:''}
-    <div class="row"><span>合計 約<b>${fmt(o.total)}</b>${o.full?' <span class="bad">上限</span>':''}${o.reward?` <span class="bad">要所持品（実績「${esc(o.reward)}」の報酬）</span>`:''}</span><button class="go" data-build="${i}" ${cannot?'disabled':''}>建てる</button></div></div>`}).join('')||'<p class="sub">このマスに建てられる施設はありません（整地すると変わります）。</p>';
+    <div class="row"><span>合計 約<b>${fmt(o.total)}</b>${o.full?' <span class="bad">上限</span>':''}</span><button class="go" data-build="${i}" ${cannot?'disabled':''}>建てる</button></div></div>`}).join('')||'<p class="sub">このマスに建てられる施設はありません（整地すると変わります）。</p>';
   on('[data-build]',b=>b.onclick=()=>{const o=opts[+b.dataset.build];
     const lines=o.need.map(n=>`・${n.name} ${fmt(n.req)}${n.short?`（不足${fmt(n.short)}を約${fmt(n.buyCost)}で購入）`:''}`).join('\n');
-    ask(`${d.name}\n(${x},${y}) に「${o.m.name}」を建てます。${o.reward?'\n※実績「'+o.reward+'」の報酬（所持品）が無いと建てられません。':''}\n${lines}\n合計 約${fmt(o.total)}\n\nよろしいですか？`).then(async ok=>{if(!ok)return;
+    ask(`${d.name}\n(${x},${y}) に「${o.m.name}」を建てます。\n${lines}\n合計 約${fmt(o.total)}\n\nよろしいですか？`).then(async ok=>{if(!ok)return;
     const rates=o.need.filter(n=>n.rid!=='0').map(n=>({resource_id:n.rid,buy_rate:resOf(n.rid)?.buy_rate??0}));
     act('建築',()=>M.bulkBuild({territory_id:cur,plans:[{facility_master_id:String(o.m.id),x,y,payment:'FULL'}],rates}))});});
   // 整地
