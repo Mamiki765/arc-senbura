@@ -11,6 +11,13 @@ function section(a,b){
   return src.slice(start,end);
 }
 const storage = new Map();
+const summaryContext={
+  localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
+  d:{facilities:[{production_flows:[{resource_id:1,computed:50}]}],policy:{ration:{
+    level:1,population:40,water_unit_price:1000,food_unit_price:1000,
+    items:[{resource_id:1,ration_type:'WATER',base_price:1000,resource_amount:60,eat_from_resources:true}]
+  }}}
+};
 const api=runInNewContext([
   section('const RATION_FIELDS=', 'const remodelImpact='),
   section('function baseShipM(', 'function ship(){'),
@@ -18,13 +25,7 @@ const api=runInNewContext([
   section('const BRD=(()=>{','// 「…」メニュー')
     .replace('return {refreshAll,aiText,','return {refreshAll,aiText,ingest,Q,localMap,'),
   '({BRD,DQ,rationFactor,rationNeed,rationSum,shipCalcM,facRow})'
-].join('\n'), {
-  localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
-  d:{facilities:[{production_flows:[{resource_id:1,computed:50}]}],policy:{ration:{
-    level:1,population:40,water_unit_price:1000,food_unit_price:1000,
-    items:[{resource_id:1,ration_type:'WATER',base_price:1000,resource_amount:60,eat_from_resources:true}]
-  }}}
-});
+].join('\n'), summaryContext);
 const {BRD}=api;
 test('配給係数、食料と水の繰越、在庫の日数',()=>{
   assert.deepEqual([1,2,3,4,5].map(api.rationFactor),[2,6,12,20,30]);
@@ -152,4 +153,97 @@ test('未配属を他職種で二重に数えず、配置案を作っても募�
   b.onclick();
   assert.equal(poolLeft(c,st,asg),0);
   assert.equal(d.__hire,undefined);
+});
+test('「この拠点だけ」未取得なら、別の拠点のキャッシュを混ぜない',()=>{
+  const t={id:'unrelated-fixture',name:'混ぜてはいけない拠点',level:1,funds:100,
+    terrain:{map_cells:Array(4096).fill(1)},cell_types:[],facility_masters:[],
+    facilities:[],cohorts:[],resources:[]};
+  BRD.ingest(JSON.stringify(t));
+  const text=BRD.aiText('full','missing-fixture');
+  assert.doesNotMatch(text,/混ぜてはいけない拠点/);
+  assert.match(text,/未取得/);
+});
+test('自分の拠点の予算0・実績未達成0件は隠しデータと誤認しない',()=>{
+  const t={id:'zero-fixture',name:'予算ゼロの拠点',is_owner:true,level:1,funds:200,
+    terrain:{map_cells:Array(4096).fill(1)},cell_types:[],facility_masters:[],
+    facilities:[],cohorts:[],resources:[],achievements:[]};
+  BRD.ingest(JSON.stringify(t));
+  BRD.ingest(JSON.stringify({...t,funds:0}));
+  const text=BRD.aiText('full','zero-fixture');
+  assert.match(text,/予算0 貢献度/);
+  assert.doesNotMatch(text,/予算200（/);
+});
+test('まとめの建築候補は施設全体が空き地で、許可された地形だけに収まる',()=>{
+  // 最上位セルには置けるが、その東隣に施設がある。他は建築不能。
+  const cells=Array(4096).fill(9);
+  cells[0]=1;cells[1]=1;cells[64]=1;cells[65]=1;
+  const t={id:'footprint-fixture',level:2,funds:5000,
+    terrain:{map_cells:cells},shipping_cost_map:Array(4096).fill(20),cell_types:[{id:1,name:'平地'},{id:9,name:'不適地'}],
+    facility_masters:[{id:'x',name:'架空の2x2施設',size:2,category_id:'5',max_placeable_count:4,
+      prerequisite_area_level:2,base_build_cost:100,location_conditions:[{cell_type_id:1,acceptable:true,building_cost_ratio:100,production_ratio:100}],
+      required_workers:[],production_materials:[],building_materials:[]}],
+    facilities:[{id:'occupied',facility_id:'z',name:'障害物',x:1,y:0,size:1,production_flows:[]}],
+    cohorts:[],resources:[]};
+  BRD.ingest(JSON.stringify(t));
+  const occupied=BRD.aiText('full','footprint-fixture');
+  assert.doesNotMatch(occupied,/建築候補\(手取り\/日順\): .*架空の2x2施設/);
+  BRD.ingest(JSON.stringify({...t,facilities:[]}));
+  const vacant=BRD.aiText('full','footprint-fixture');
+  assert.match(vacant,/建築候補\(手取り\/日順\): 架空の2x2施設\(0,0\)/);
+  assert.doesNotMatch(vacant,/架空の2x2施設\((?:1,0|0,1|1,1)\)/);
+});
+function summaryFixture(id,owner=true){
+  return {id,name:'fixture-'+id,is_owner:owner,level:1,funds:owner?77:0,
+    character:{character_id:'char-'+id},terrain:{map_cells:Array(4096).fill(1)},
+    cell_types:[],facility_masters:[],facilities:[],cohorts:[],resources:[]};
+}
+function fakeSummaryNetwork(handler){
+  summaryContext.setTimeout=fn=>fn();
+  summaryContext.gql=async(op,query,variables)=>{
+    const result=await handler(op,variables);
+    if(result.errors?.length)throw new Error(result.errors[0].message);
+    return result.data;
+  };
+  summaryContext.fetch=async(url,opt)=>{
+    const {operationName,variables}=JSON.parse(opt.body);
+    const result=await handler(operationName,variables);
+    return {json:async()=>result,text:async()=>JSON.stringify(result)};
+  };
+}
+test('まとめ再取得で別の拠点IDが返ったら実績取得も保存もしない',async()=>{
+  let achievements=0;
+  fakeSummaryNetwork(op=>{
+    if(op==='GetTerritoryDetail')return {data:{rev2GetTerritoryDetail:summaryFixture('unexpected')}};
+    achievements++;return {data:{rev2GetTerritoryAchievements:{items:[]}}};
+  });
+  const errs=await BRD.refreshAll(['expected']);
+  assert.match(errs.join(' '),/一致しません/);
+  assert.equal(BRD.has('unexpected'),false);
+  assert.equal(achievements,0);
+});
+test('取得先の実績APIだけが失敗したら、領地の数値は使いながら未取得を明示',async()=>{
+  fakeSummaryNetwork(op=>op==='GetTerritoryDetail'?
+    {data:{rev2GetTerritoryDetail:summaryFixture('partial-ach')}}:
+    {errors:[{message:'fixture network error'}]});
+  const errs=await BRD.refreshAll(['partial-ach']);
+  assert.match(errs.join(' '),/実績.*fixture network error/);
+  const full=BRD.aiText('full','partial-ach');
+  assert.match(full,/予算77 貢献度/);
+  assert.match(full,/近い実績: 未取得/);
+});
+test('元の操作キャラが分からないときはまとめからキャラを切り替えない',async()=>{
+  let changes=0;
+  fakeSummaryNetwork(op=>op==='GetTerritoryDetail'?
+    {data:{rev2GetTerritoryDetail:summaryFixture('unknown-start',false)}}:
+    {data:{rev2GetTerritoryAchievements:{items:[]}}});
+  const errs=await BRD.refreshAll(['unknown-start'],undefined,{get:()=>'',change:async()=>{changes++}});
+  assert.equal(changes,0);
+  assert.match(errs.join(' '),/元の.*キャラ/);
+});
+test('全拠点のまとめは現在の登録一覧に限定し、古い別拠点のキャッシュを出さない',()=>{
+  BRD.ingest(JSON.stringify(summaryFixture('included')));
+  BRD.ingest(JSON.stringify(summaryFixture('excluded')));
+  const text=BRD.aiText('brief',undefined,['included']);
+  assert.match(text,/fixture-included/);
+  assert.doesNotMatch(text,/fixture-excluded/);
 });
