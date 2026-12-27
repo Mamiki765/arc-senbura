@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.9.2
+// @version      0.9.3
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -20,6 +20,7 @@ async function gql(op,query,variables){
   const j=await r.json().catch(()=>null);
   if(!j)throw new Error('通信エラー '+r.status);
   if(j.errors&&j.errors.length)throw new Error(j.errors.map(e=>e.message).join(' / '));
+  if(!r.ok||!j.data)throw new Error('通信エラー '+r.status);
   return j.data;
 }
 // 通常表示と「まとめ」で同じ配給・定期取引の項目を読む。
@@ -188,6 +189,9 @@ function policyReady(t){
     p.strategies.every(s=>s?.id!=null&&s.is_active!=null&&Array.isArray(s.resource_settings));
 }
 function strategyTitle(s){return s?(s.name?.trim()||'名前なしの戦略'):'自動売買なし'}
+// オーバーレイ本体は残して背後の公式画面へクリックが抜けないようにする。
+function setUiLock(value){for(const node of app.children||[])node.inert=value}
+function setBusy(value){busy=value;setUiLock(value);$('#pane').inert=value}
 async function load(id,{switchChar,keepMsg}={}){
   const target=String(id),prev=$('#msg').textContent;
   const read=async()=>{
@@ -196,7 +200,7 @@ async function load(id,{switchChar,keepMsg}={}){
     return t;
   };
   // 通信中は前の拠点とその編集内容を組で保持し、成功したときだけ入れ替える。
-  busy=true;$('#pane').inert=true;if(!keepMsg)msg('読み込み中…');
+  setBusy(true);if(!keepMsg)msg('読み込み中…');
   try{
     let t=await read();
     const cid=t.character?.character_id;
@@ -222,7 +226,7 @@ async function load(id,{switchChar,keepMsg}={}){
     if(!d)cur=target;
     msg('読み込み失敗: '+e.message+(d?'（前の表示を維持しています）':''),1);
     return false;
-  }finally{busy=false;$('#pane').inert=false;renderAll()}
+  }finally{setBusy(false);renderAll()}
 }
 const isHidden=()=>d&&d.character?.character_id!==active&&!(d.funds>0);
 async function ensureOwner(){
@@ -230,22 +234,58 @@ async function ensureOwner(){
   await changeChar(cid);setActive(cid);await sleep(400);
 }
 // 確認・入力（スマホのユーザースクリプトでは confirm/prompt が出ないことがあるので自前の窓で）
-function ask(text,opt={}){return new Promise(res=>{const bg=document.createElement('div');bg.className='dlgbg';
-  const hasIn=opt.input!==undefined;
-  bg.innerHTML=`<div class="dlg"><div class="dlgt"></div>${hasIn?'<input class="dlgi" type="text" inputmode="text">':''}<div class="dlgb"><button class="dlgno">キャンセル</button><button class="go dlgok">OK</button></div></div>`;
-  bg.querySelector('.dlgt').textContent=text;const inp=bg.querySelector('.dlgi');if(inp)inp.value=opt.input??'';
-  const done=v=>{bg.remove();res(v)};
-  bg.querySelector('.dlgno').onclick=()=>done(hasIn?null:false);bg.querySelector('.dlgok').onclick=()=>done(hasIn?inp.value:true);
-  bg.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape')done(hasIn?null:false);if(e.key==='Enter'&&inp)done(inp.value)});
-  R.appendChild(bg);setTimeout(()=>(inp||bg.querySelector('.dlgok')).focus(),30)})}
+let dialogOpen=false;
+function ask(text,opt={}){
+  const hasIn=opt.input!==undefined,cancel=hasIn?null:false;
+  if(busy||dialogOpen)return Promise.resolve(cancel);
+  const source=d,id=cur;
+  dialogOpen=true;setUiLock(true);
+  return new Promise(res=>{
+    const bg=document.createElement('div');bg.className='dlgbg';
+    bg.innerHTML=`<div class="dlg" role="dialog" aria-modal="true"><div class="dlgt"></div>${hasIn?'<input class="dlgi" type="text" inputmode="text">':''}<div class="dlgb"><button class="dlgno">キャンセル</button><button class="go dlgok">OK</button></div></div>`;
+    bg.querySelector('.dlgt').textContent=text;const inp=bg.querySelector('.dlgi');if(inp)inp.value=opt.input??'';
+    let settled=false;
+    const done=v=>{
+      if(settled)return;settled=true;
+      bg.remove();dialogOpen=false;setUiLock(busy);
+      if(v!==cancel&&(source!==d||id!==cur)){
+        msg('確認中に拠点のデータが変わったため中止しました。もう一度確認してください。',1);res(cancel);
+      }else res(v);
+    };
+    bg.querySelector('.dlgno').onclick=()=>done(cancel);bg.querySelector('.dlgok').onclick=()=>done(hasIn?inp.value:true);
+    bg.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape')done(cancel);if(e.key==='Enter'&&inp)done(inp.value)});
+    R.appendChild(bg);setTimeout(()=>(inp||bg.querySelector('.dlgok')).focus(),30);
+  });
+}
 function toast(html,ms=12000){const el=document.createElement('div');el.className='t';el.innerHTML=html+'<div style="text-align:right;margin-top:6px"><button>閉じる</button></div>';el.querySelector('button').onclick=()=>el.remove();$('#toast').prepend(el);setTimeout(()=>el.remove(),ms)}
 function newAchToast(before){const now=d?.pending_achievement_clears||[];const fresh=now.filter(p=>!before.has(p.id));if(!fresh.length)return;
   toast(`<b>🏆 実績を獲得しました！</b>${fresh.map(p=>`<div style="margin-top:4px"><b>${esc(p.name)}</b><div class="good">${esc(p.reward_text)}</div></div>`).join('')}<div class="sub" style="margin-top:6px">報酬はもう入っています。公式の演出は、専ブラを閉じてページを更新すると見られます（実績タブの「確認した」で既読にもできます）。</div>`)}
 async function act(label,fn){
-  if(busy)return;busy=true;msg(label+' 実行中…');
-  try{await ensureOwner();const before=new Set((d?.pending_achievement_clears||[]).map(p=>p.id));const r=await fn();msg((r||'完了しました')+'（'+label+'）');await sleep(300);const keep={...view};await load(cur,{keepMsg:true});view=keep;draw();newAchToast(before)}
-  catch(e){msg(label+'に失敗: '+e.message,1)}
-  busy=false;
+  if(busy||!d)return;
+  if(d.__needsReload)return msg('先に ↻ で拠点を再取得してください。前の操作後のデータを確認できていません。',1);
+  const source=d,id=cur;
+  setBusy(true);msg(label+' 実行中…');
+  let attempted=false,complete=false,success='';
+  try{
+    await ensureOwner();
+    if(source!==d||id!==cur)throw new Error('拠点が切り替わったため中止しました');
+    const before=new Set((source.pending_achievement_clears||[]).map(p=>p.id));
+    attempted=true;const r=await fn();complete=true;
+    success=(r||'完了しました')+'（'+label+'）';msg(success);
+    await sleep(300);const keep={...view};
+    if(!await load(id,{keepMsg:true})){
+      source.__needsReload=true;
+      msg(success+'。拠点の再取得に失敗しました。操作は再実行せず、先に ↻ で再読み込みしてください。',1);return;
+    }
+    view=keep;draw();newAchToast(before);
+  }catch(e){
+    // 送信後の通信エラーでは、操作がサーバー側で済んだ可能性もある。
+    // 再取得できるまで、古い画面から同じ操作を繰り返させない。
+    if(attempted&&source===d){
+      source.__needsReload=true;
+      msg((complete?success+'。結果確認に失敗: ':label+'の結果を確認できません: ')+e.message+'。先に ↻ で再取得してください。',1);
+    }else msg(label+'に失敗: '+e.message,1);
+  }finally{setBusy(false)}
 }
 
 // ---------- 計算 ----------
@@ -263,6 +303,31 @@ function baseShip(x,y,size){return d.shipping_cost_map?baseShipM(d.shipping_cost
 function baseShipM(m,w,h,x,y,size){if(x>=0&&y>=0&&x<w&&y<h&&(m[y*w+x]??0)===0)return 0;
   const s=Math.max(1,size||1),o=new Set();for(let a=0;a<s;a++)for(let b=0;b<s;b++){const X=x+b,Y=y+a;if(X<0||Y<0||X>=w||Y>=h)continue;o.add(Y*w+X)}
   let u=null;for(const c of o){const cx=c%w,cy=Math.floor(c/w);for(const[dx,dy]of[[-1,0],[1,0],[0,-1],[0,1]]){const X=cx+dx,Y=cy+dy;if(X<0||Y<0||X>=w||Y>=h)continue;const r=Y*w+X;if(o.has(r))continue;const t=m[r]??0;if(u===null||t<u)u=t}}return u??0}
+// 複数マス施設は足元全体の最高建築費率・最低生産率（docs/rules.md）。
+// 使うデータ（地図・占有・施設マスタ）だけを受け取り、通常画面とまとめで共有する。
+function siteChecker(m,w,h,cellAt,occupied,{requireCondition=false}={}){
+  const allowed=Array.isArray(m?.allowed_cell_type_ids)?new Set(m.allowed_cell_type_ids.map(String)):null;
+  const conditions=new Map((m?.location_conditions||[]).map(l=>[String(l.cell_type_id),l]));
+  return (x,y,size=m?.size||1,ignore=null)=>{
+    let br=-Infinity,pr=Infinity;
+    for(let dy=0;dy<size;dy++)for(let dx=0;dx<size;dx++){
+      const X=x+dx,Y=y+dy;
+      if(X<0||Y<0||X>=w||Y>=h)return {ok:false,why:'地図の外です'};
+      const g=occupied?.get(Y*w+X);if(g&&g!==ignore)return {ok:false,why:'ほかの施設があります'};
+      const ct=String(cellAt(X,Y)),lc=conditions.get(ct);
+      if((allowed&&!allowed.has(ct))||(lc&&!lc.acceptable)||(requireCondition&&!lc))
+        return {ok:false,why:'この地形には置けません',cellType:ct};
+      br=Math.max(br,lc?.building_cost_ratio??100);
+      pr=Math.min(pr,lc?.production_ratio??100);
+    }
+    return {ok:true,br,pr};
+  };
+}
+function footprintsTouch(a,b){
+  const as=a.size||1,bs=b.size||1;
+  return ((a.x+as===b.x||b.x+bs===a.x)&&a.y<b.y+bs&&b.y<a.y+as)||
+    ((a.y+as===b.y||b.y+bs===a.y)&&a.x<b.x+bs&&b.x<a.x+as);
+}
 function shipCalc(list){return shipCalcM(d.shipping_cost_map,W(),H(),list)}
 function shipCalcM(m,w,h,list){
   // 資源の生産・消費がない施設も連結表示には残すが、輸送費は請求されない。
@@ -294,20 +359,20 @@ function ratio(cid){const r=d.organization?.cohort_price_ratios?.find(r=>String(
 function centerHQ(){const hq=d.facilities.find(f=>String(f.facility_id)==='1')||{x:W()/2,y:H()/2,size:1};const S=cv.getBoundingClientRect().width||600;const n=view.cs?S/view.cs:28;view.cs=S/n;view.x=hq.x+(hq.size||1)/2-n/2;view.y=hq.y+(hq.size||1)/2-n/2}
 // 移設：f を (x,y) に動かせるか（自分のいるマスは空きとみなす）
 let moveMode=null;
-function moveCheck(f,x,y){const m=fmOf(f.facility_id),s=f.size||1,o=occ();let cond=null;
+function moveCheck(f,x,y){
   if(x===f.x&&y===f.y)return {ok:false,why:'今の場所です'};
-  for(let dy=0;dy<s;dy++)for(let dx=0;dx<s;dx++){const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W()||Y>=H())return {ok:false,why:'地図の外です'};
-    const g=o.get(Y*W()+X);if(g&&g!==f)return {ok:false,why:'ほかの施設があります'};
-    const ct=String(cellT(X,Y));if(m?.allowed_cell_type_ids&&!m.allowed_cell_type_ids.map(String).includes(ct))return {ok:false,why:(ctOf(ct)?.name||'この地形')+'には置けません'};
-    const lc=m?.location_conditions?.find(l=>String(l.cell_type_id)===ct);if(lc&&!lc.acceptable)return {ok:false,why:(ctOf(ct)?.name||'この地形')+'には置けません'};if(dx===0&&dy===0)cond=lc}
-  return {ok:true,cond}}
+  const check=siteChecker(fmOf(f.facility_id),W(),H(),cellT,occ());
+  const r=check(x,y,f.size||1,f);
+  if(!r.ok&&r.cellType)r.why=(ctOf(r.cellType)?.name||'この地形')+'には置けません';
+  return r;
+}
 function startMove(f){moveMode={id:String(f.id)};msg(`「${f.name}」(${f.x},${f.y}) の移設先を地図でクリックしてください。置ける場所は緑色です（その施設をもう一度押すか Esc でやめる）。`);draw()}
 function moveClick(c){const f=d.facilities.find(g=>String(g.id)===moveMode.id);if(!f){moveMode=null;draw();return}
   if(c.x>=f.x&&c.y>=f.y&&c.x<f.x+(f.size||1)&&c.y<f.y+(f.size||1)){moveMode=null;msg('移設をやめました');draw();return}
   const r=moveCheck(f,c.x,c.y);if(!r.ok){msg(`(${c.x},${c.y}) には移せません：${r.why}（Escでやめる）`,1);return}
-  const m=fmOf(f.facility_id),cost=m?.move_cost??null,old=(m?.location_conditions||[]).find(l=>String(l.cell_type_id)===String(cellT(f.x,f.y)));
+  const m=fmOf(f.facility_id),cost=m?.move_cost??null,old=siteChecker(m,W(),H(),cellT,occ())(f.x,f.y,f.size||1,f);
   const sd=shipDelta(l=>{const z=l.find(z=>z.key===String(f.id));if(z){z.x=c.x;z.y=c.y}});
-  const pr0=old?.production_ratio??100,pr1=r.cond?.production_ratio??100;
+  const pr0=old.pr??100,pr1=r.pr;
   const lines=[`(${f.x},${f.y}) ${ctOf(cellT(f.x,f.y))?.name||''} → (${c.x},${c.y}) ${ctOf(cellT(c.x,c.y))?.name||''}`,
     cost!=null?`移設費 予算 ${fmt(cost)}`:'移設費 不明',
     m?.base_population_capacity>0&&f.name!=='司令部'&&d.shipping_cost_map?`経路コスト ${fmt(baseShip(f.x,f.y,f.size))} → ${fmt(baseShip(c.x,c.y,f.size))}（道路・連結で定員が変わる場合あり）`:'',
@@ -319,17 +384,14 @@ function buildOptions(x,y){
   const o=occ(),out=[];const placed={};for(const f of d.facilities)placed[f.facility_id]=(placed[f.facility_id]||0)+1;
   for(const m of d.facility_masters){
     if(m.prerequisite_area_level>d.level)continue;if(String(m.id)==='1')continue;
-    const s=m.size||1;let ok=true,cond=null;
-    for(let dy=0;dy<s&&ok;dy++)for(let dx=0;dx<s&&ok;dx++){const X=x+dx,Y=y+dy;if(X>=W()||Y>=H()||o.has(Y*W()+X)){ok=false;break}
-      const ct=String(cellT(X,Y));if(m.allowed_cell_type_ids&&!m.allowed_cell_type_ids.map(String).includes(ct))ok=false;
-      const lc=m.location_conditions?.find(l=>String(l.cell_type_id)===ct);if(lc&&!lc.acceptable)ok=false;if(dx===0&&dy===0)cond=lc}
-    if(!ok)continue;
+    const site=siteChecker(m,W(),H(),cellT,o)(x,y);
+    if(!site.ok)continue;
     const full=m.max_placeable_count>0&&(placed[m.id]||0)>=m.max_placeable_count;
     const reward=rewardFac[m.name]||null;
-    const br=cond?.building_cost_ratio??100;
+    const {br,pr}=site;
     const need=[{rid:'0',name:'予算',req:Math.trunc((m.base_build_cost*br+99)/100)}].concat((m.building_materials||[]).map(b=>({rid:String(b.resource_id),name:resOf(b.resource_id)?.name||('資源'+b.resource_id),req:Math.trunc((b.amount*br+99)/100)})));
     let buy=0;for(const n of need){if(n.rid==='0'){n.have=d.funds;continue}const r=resOf(n.rid);n.have=r?.amount??0;n.short=Math.max(0,n.req-n.have);if(n.short){n.buyCost=Math.ceil(n.short*(r?.buy_rate||0)/1000);n.canBuy=!!r?.can_buy;buy+=n.buyCost}}
-    out.push({m,cond,br,pr:cond?.production_ratio??100,need,buy,total:need[0].req+buy,full,reward,cat:d.facility_categories?.find(c=>String(c.id)===String(m.category_id))?.name||''});
+    out.push({m,br,pr,need,buy,total:need[0].req+buy,full,reward,cat:d.facility_categories?.find(c=>String(c.id)===String(m.category_id))?.name||''});
   }
   out.sort((a,b)=>((a.full||!!a.reward)-(b.full||!!b.reward))||String(a.m.category_id).localeCompare(String(b.m.category_id))||a.total-b.total);
   return out;
@@ -436,7 +498,7 @@ function renderTabs(){
   const rename=i=>{const tn=LS.get('arc-senbura-tabnames',{});ask('タブの名前（空にすると元に戻ります）',{input:tn[i]||''}).then(v=>{if(v===null)return;if(v.trim())tn[i]=v.trim().slice(0,20);else delete tn[i];LS.set('arc-senbura-tabnames',tn);renderTabs()})};
   // スマホは長押しで名前変更
   R.querySelectorAll('[data-tab]').forEach(b=>{let t=null;b.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')return;t=setTimeout(()=>{t=null;b.__lp=1;rename(b.dataset.tab)},600)});const cl=()=>{if(t){clearTimeout(t);t=null}};b.addEventListener('pointerup',cl);b.addEventListener('pointercancel',cl);b.addEventListener('pointerleave',cl);b.addEventListener('contextmenu',cl);b.style.webkitTouchCallout='none';b.style.userSelect='none'});
-R.querySelectorAll('[data-tab]').forEach(b=>b.oncontextmenu=e=>{e.preventDefault();const i=b.dataset.tab;const tn=LS.get('arc-senbura-tabnames',{});ask('タブの名前（空にすると元に戻ります）',{input:tn[i]||''}).then(async v=>{if(v===null)return;if(v.trim())tn[i]=v.trim().slice(0,20);else delete tn[i];LS.set('arc-senbura-tabnames',tn);renderTabs()});});
+  R.querySelectorAll('[data-tab]').forEach(b=>b.oncontextmenu=e=>{e.preventDefault();rename(b.dataset.tab)});
   R.querySelectorAll('[data-tab]').forEach(b=>b.onclick=async()=>{if(b.__lp){b.__lp=0;return}if(busy)return;if(await load(b.dataset.tab,{switchChar:autoSwitch}))followPage()});
   const ta=R.querySelector('#tmpAdd');if(ta)ta.onclick=()=>{if(cur&&!ids.includes(cur)){ids.push(cur);LS.set('arc-board-ids',ids)}renderTabs()};
   $('#addTab').onclick=()=>{ask('拠点番号（/territory/○○ の数字。いくつか入れるときは空白やカンマで区切る）',{input:''}).then(v=>{const ns=(String(v||'').match(/\d+/g)||[]).map(n=>String(+n));let add=0;for(const n of ns)if(!ids.includes(n)){ids.push(n);add++}if(add){LS.set('arc-board-ids',ids);renderTabs()}});};
@@ -450,11 +512,11 @@ R.querySelectorAll('[data-tab]').forEach(b=>b.oncontextmenu=e=>{e.preventDefault
 $('#auto').checked=autoSwitch;$('#auto').onchange=e=>{autoSwitch=e.target.checked;LS.set('arc-senbura-autoswitch',autoSwitch)};
 $('#reload').onclick=()=>cur&&!busy&&load(cur,{switchChar:autoSwitch});
 $('#official').onclick=()=>cur&&window.open('/territory/'+cur,'_blank');
-$('#close').onclick=()=>{app.classList.remove('on');document.documentElement.style.overflow='';
+$('#close').onclick=()=>{if(busy||dialogOpen)return;app.classList.remove('on');document.documentElement.style.overflow='';
   // 専ブラで操作キャラを切り替えた場合、公式ページは古いキャラのままなので読み直す
   if(charDirty){charDirty=false;const url=cur?'/territory/'+cur:location.pathname;if(location.pathname===url)location.reload();else location.assign(url)}};
 $('#open').onclick=openApp;
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&moveMode){moveMode=null;msg('移設をやめました');draw();return}if(e.key==='Escape'&&app.classList.contains('on'))$('#close').click();if(e.altKey&&(e.key==='a'||e.key==='A'))openApp()});
+document.addEventListener('keydown',e=>{if(busy||dialogOpen)return;if(e.key==='Escape'&&moveMode){moveMode=null;msg('移設をやめました');draw();return}if(e.key==='Escape'&&app.classList.contains('on'))$('#close').click();if(e.altKey&&(e.key==='a'||e.key==='A'))openApp()});
 // 後ろの公式ページも同じ拠点へ（SPA遷移。できなければ再読込して専ブラを開き直す）
 let followTimer;
 function followPage(){
@@ -469,7 +531,7 @@ function followPage(){
   if(r&&typeof r.push==='function'){try{r.push(url);followTimer=setTimeout(fallback,2500);return}catch(e){}}
   fallback();
 }
-function openApp(){app.classList.add('on');document.documentElement.style.overflow='hidden';
+function openApp(){if(busy||dialogOpen)return;app.classList.add('on');document.documentElement.style.overflow='hidden';
   const here=(location.pathname.match(/territory\/(\d+)/)||[])[1];
   // 開いたページの拠点は、操作キャラの領地なら自動でタブに追加。他人の領地は見るだけ（「＋タブに追加」で登録）
   const first=cur||here||ids[0];renderTabs();fit();
@@ -492,7 +554,7 @@ function slim(t){
     org:t.organization?.name,ratios:Object.fromEntries((t.organization?.cohort_price_ratios||[]).map(r=>[r.id,r.price_ratio])),
     terrain:t.terrain?.name,cells:t.terrain.map_cells,ship:t.shipping_cost_map,
     ct:t.cell_types.map(c=>pick(c,['id','name','color','shipping_cost'])),
-    fm:t.facility_masters.map(f=>pick(f,['id','name','category_id','size','max_placeable_count','gain_exp','base_build_cost','building_materials','production_materials','location_conditions','required_workers','prerequisite_area_level','base_population_capacity'])),
+    fm:t.facility_masters.map(f=>pick(f,['id','name','category_id','size','max_placeable_count','gain_exp','base_build_cost','building_materials','production_materials','location_conditions','allowed_cell_type_ids','required_workers','prerequisite_area_level','base_population_capacity'])),
     fac:t.facilities.map(f=>({id:f.id,fid:f.facility_id,name:f.name,x:f.x,y:f.y,size:f.size,level:f.level,building:f.is_building,act:f.shipping_active,rate:f.labor?.operating_rate,req:f.required_workers,lab:f.labor?.aptitudes,flows:(f.production_flows||[]).map(p=>({name:p.name,v:p.computed??p.amount}))})),
     coh:t.cohorts.map(c=>({cid:c.cohort_id,fid:c.facility_id,name:c.name,count:c.count,cost:c.recruit_cost,can:c.can_recruit,apt:Object.fromEntries((c.aptitudes||[]).map(a=>[a.aptitude,a.value]))})),
     res:t.resources.map(r=>({id:r.resource_id,name:r.name,amt:r.amount,sell:r.sell_rate,buy:r.buy_rate,psell:r.policy_sell_rate,pbuy:r.policy_buy_rate})),
@@ -502,16 +564,18 @@ function slim(t){
     ration:t.policy?.ration,expected:t.policy?.expected_ration,expectedEvents:t.policy?.expected_ration_with_events,
     orders:t.policy?.strategies?.find(s=>s.is_active)?.resource_settings?.filter(r=>r.auto_buy||r.auto_sell)??(Array.isArray(t.policy?.strategies)?[]:null),
     pol:t.policy?{inc:t.policy.expected_income,exp:t.policy.expected_expense,incE:t.policy.expected_income_with_events,expE:t.policy.expected_expense_with_events,last:t.policy.last_forecast_at,lim:t.policy.forecast_daily_limit,avail:t.policy.available_forecasts_today,fcost:t.policy.forecast_cost,ct:t.policy.days_until_strategy_free}:null,
-    ach:(t.achievements||[]).filter(a=>!a.is_cleared&&!a.is_hidden).map(a=>({name:a.name,cond:a.condition_text,rew:a.reward_text,cur:a.progress_current,tgt:a.progress_target,rank:a.rank})),
+    ach:t.achievements===null?null:(t.achievements||[]).filter(a=>!a.is_cleared&&!a.is_hidden).map(a=>({name:a.name,cond:a.condition_text,rew:a.reward_text,cur:a.progress_current,tgt:a.progress_target,rank:a.rank})),
     at:new Date().toLocaleString('ja-JP')};
 }
 function ingest(text){
   let o;try{o=JSON.parse(text.slice(text.indexOf('{'),text.lastIndexOf('}')+1))}catch(e){return 'JSONとして読めませんでした。レスポンス全体をコピーしてください。'}
-  const t=o?.data?.rev2GetTerritoryDetail||o?.rev2GetTerritoryDetail||o;
+  return ingestDetail(o?.data?.rev2GetTerritoryDetail||o?.rev2GetTerritoryDetail||o);
+}
+function ingestDetail(t){
   if(!t?.terrain?.map_cells)return 'GetTerritoryDetail のデータではないようです。';
   const b=slim(t);const prev=bases[b.id];
   // 操作中でないキャラの拠点は予算・実績・人材が取れない（0や空で返る）→前回値を残す
-  const hidden=!(t.achievements&&t.achievements.length)&&!b.funds;
+  const hidden=t.is_owner===false||b.funds==null||(t.is_owner!==true&&!t.achievements?.length&&!b.funds);
   if(!hidden&&b.cid){try{localStorage.setItem('arc-board-active',b.cid)}catch(e){}}
   if(hidden){b.stale=true;if(prev){b.funds=prev.funds;b.fundsAt=prev.stale?prev.fundsAt:prev.at;b.ach=prev.ach;
     const empty=v=>v==null||v===0||(Array.isArray(v)&&!v.length)||(typeof v==='object'&&!Array.isArray(v)&&!Object.keys(v).length);
@@ -530,23 +594,29 @@ const W=64;
 const roles={p:'肉体労働',c:'対人・接客',e:'技術・開発',r:'調査・研究',a:'芸術・芸能',m:'管理・監督',h:'医療・福祉',s:'軍事・戦闘',t:'教育・啓蒙',i:'非合法'};
 function occ(b){const s=new Map();for(const f of b.fac)for(let dy=0;dy<f.size;dy++)for(let dx=0;dx<f.size;dx++)s.set((f.y+dy)*W+f.x+dx,f);return s}
 function price(b,name,k){const r=b.res.find(r=>r.name===name);return r?r[k]/1000:0}
-function priceId(b,id,k){const r=b.res.find(r=>r.id===id);return r?r[k]/1000:0}
-function transport(b,o,x,y){let m=Infinity;for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W||Y>=W)continue;m=Math.min(m,b.ship[Y*W+X])}return m}
+function priceId(b,id,k){const r=b.res.find(r=>String(r.id)===String(id));return r?(r[k]||0)/1000:0}
 const brdRow=f=>({key:String(f.id),fid:String(f.fid),x:f.x,y:f.y,size:f.size||1,built:!f.building&&(f.level??1)>=1,active:f.act,billable:f.flows?.length!==0});
 const shCache=new WeakMap();function shipB(b){if(!b.ship||!b.ship.length)return null;let r=shCache.get(b);if(!r){r=shipCalcM(b.ship,W,W,b.fac.map(brdRow));shCache.set(b,r)}return r}
 function suggestions(b){
-  const o=occ(b),out=[];
-  for(const m of b.fm.filter(m=>m.category_id==='5'&&m.prerequisite_area_level<=b.level)){
-    const placed=b.fac.filter(f=>f.fid===m.id).length;if(placed>=m.max_placeable_count)continue;
-    const lc=Object.fromEntries(m.location_conditions.filter(l=>l.acceptable).map(l=>[+l.cell_type_id,l]));
+  if(!b.ship?.length)return [];
+  const o=occ(b),out=[],S0=shipB(b),baseList=b.fac.map(brdRow);
+  for(const m of b.fm.filter(m=>String(m.category_id)==='5'&&m.prerequisite_area_level<=b.level)){
+    const placed=b.fac.filter(f=>String(f.fid)===String(m.id)).length;
+    const left=m.max_placeable_count>0?m.max_placeable_count-placed:Infinity;
+    if(left<=0)continue;
+    const check=siteChecker(m,W,W,(x,y)=>b.cells[y*W+x],o,{requireCondition:true});
     for(let i=0;i<W*W;i++){
-      if(o.has(i))continue;const l=lc[b.cells[i]];if(!l)continue;
-      const x=i%W,y=(i/W)|0;let tr=transport(b,o,x,y);if(tr>200)continue;
-      // コンバイン込みの輸送費増（同種が隣にあるときだけ計算し直す）
-      const S0=shipB(b);if(S0&&b.fac.some(f=>String(f.fid)===String(m.id)&&!f.building&&Math.abs(f.x-x)+Math.abs(f.y-y)===1)){const L2=b.fac.map(brdRow);L2.push({key:'n',fid:String(m.id),x,y,size:1,built:true,active:true});tr=shipCalcM(b.ship,W,W,L2).total-S0.total}
-      let val=0,out1=[];for(const p of m.production_materials){const a=p.amount*l.production_ratio/100;val+=a*priceId(b,p.resource_id,'psell');out1.push(Math.round(a))}
-      const cost=m.base_build_cost*l.building_cost_ratio/100+m.building_materials.reduce((s,r)=>s+r.amount*l.building_cost_ratio/100*priceId(b,r.resource_id,'pbuy'),0);
-      out.push({m,x,y,cell:b.ct.find(c=>+c.id===b.cells[i])?.name,amt:out1.join('/'),ratio:l.production_ratio,bratio:l.building_cost_ratio,tr,net:val-tr,cost,left:m.max_placeable_count-placed});
+      const x=i%W,y=(i/W)|0,site=check(x,y);if(!site.ok)continue;
+      const {pr,br}=site, size=m.size||1;
+      const candidate={key:'n',fid:String(m.id),x,y,size,built:true,active:true,billable:m.production_materials?.length!==0};
+      let tr=candidate.billable?baseShipM(b.ship,W,W,x,y,size):0;
+      if(tr>200)continue;
+      // コンバイン込みの輸送費増（同種の完成施設と辺で接するときだけ計算し直す）。
+      if(S0&&baseList.some(f=>f.fid===candidate.fid&&f.built&&footprintsTouch(f,candidate)))
+        tr=shipCalcM(b.ship,W,W,[...baseList,candidate]).total-S0.total;
+      let val=0,out1=[];for(const p of m.production_materials||[]){const a=p.amount*pr/100;val+=a*priceId(b,p.resource_id,'psell');out1.push(Math.round(a))}
+      const cost=Math.ceil(m.base_build_cost*br/100)+(m.building_materials||[]).reduce((sum,r)=>sum+Math.ceil(r.amount*br/100)*priceId(b,r.resource_id,'pbuy'),0);
+      out.push({m,x,y,cell:b.ct.find(c=>String(c.id)===String(b.cells[i]))?.name,amt:out1.join('/'),ratio:pr,bratio:br,tr,net:val-tr,cost,left});
     }
   }
   out.sort((a,b2)=>b2.net-a.net);
@@ -612,11 +682,13 @@ function localMap(b){
   if(under.length)rows.push('@の下の地形（各行左から、上の行から順に）: '+under.join(''));
   return '司令部周辺（左端x='+x0+'、右端x='+(x1-1)+'、各行はyと地形）\n'+rows.join('\n');
 }
-function aiText(mode,only){
+function aiText(mode,only,list){
   const brief=mode==='brief';const L=['# A.R.C. 領地まとめ【'+(brief?'概要':'詳細')+'】'+(only&&bases[only]?'「'+bases[only].name+'」':'')+'（'+new Date().toLocaleString('ja-JP')+'）'];
   if(!brief)L.push('ルール: 稼働率=職種ごとの充足率の最小値。輸送費=施設の隣接マスまでの最安輸送コスト（毎日予算から）。コンバイン=同種の完成施設が上下左右でつながった塊、代表が塊の最安値、他は高い順にk番目の元値がk×15を超えれば15,30,45…。建築候補の手取りはコンバイン込み。資源価格は表示値/1000が1個あたり。資源を生産・消費しない住居は輸送費0。定員は経路コスト100増ごとに半減（道路・連結の補正あり）。定員超過1人20/日。');
   if(!brief)L.push('地図: H司令部 @他施設 .整地 ,農地 _廃墟 #都市型廃墟 t森林 T深森 m山岳 M高度山岳 k鉱山 ~淡水 w海水 W深海 f漁場 x汚染 X高度汚染 ?不明（左上0,0・右が+x・下が+y）');
-  const all=only&&bases[only]?[bases[only]]:Object.values(bases);
+  const keys=only!=null?[only]:list??Object.keys(bases);
+  const all=keys.filter(id=>Object.hasOwn(bases,id)).map(id=>bases[id]);
+  if(!all.length)return L.concat('','指定した拠点のデータは未取得です。').join('\n');
   if(brief){
     L.push('拠点 | 予算 | 住民 | 発展度 | 未配属 | 稼働100%未満 | イベント');
     for(const b of all){const idle=b.coh.filter(c=>c.fid==='0'&&c.count>0).map(c=>c.name+c.count).join('・')||'-';
@@ -646,37 +718,73 @@ function aiText(mode,only){
     if((b.ev||[]).length)L.push('イベント: '+evText(b));
     L.push('建築候補(手取り/日順): '+suggestions(b).map(s=>`${s.m.name}(${s.x},${s.y})${s.cell}(生産${s.ratio}%・建築費${s.bratio}%) 手取り${Math.round(s.net)} 建築${Math.round(s.cost)}`).join(' / '));
     L.push('最安人員: '+b.fm.filter(m=>m.category_id==='5'&&m.prerequisite_area_level<=b.level).map(m=>{const t=team(b,m);return t?`${m.name}=${t.parts.join('・')}（${t.heads}人 ${t.total}）`:''}).join(' / '));
-    L.push('近い実績: '+b.ach.slice().sort((a,c)=>a.rank-c.rank).slice(0,8).map(a=>`${a.name}[${a.cond} ${a.cur}/${a.tgt}]→${a.rew}`).join(' / '));
+    L.push('近い実績: '+(Array.isArray(b.ach)?b.ach.slice().sort((a,c)=>a.rank-c.rank).slice(0,8).map(a=>`${a.name}[${a.cond} ${a.cur}/${a.tgt}]→${a.rew}`).join(' / '):'未取得'));
   }
   const r0=all.find(b=>!b.stale)||all[0];if(r0)L.push('','相場（売/買・1000個あたり、↑↓は前日比）: '+r0.res.filter(r=>r.sell||r.buy).map(r=>{const q=r0.snap?.res?.[r.name];const mv=q&&q[1]?((r.sell-q[1])>0?'↑':(r.sell-q[1])<0?'↓':''):'';return `${r.name}${r.sell}/${r.buy}${mv}${q&&q[1]&&r.sell!==q[1]?'(前'+q[1]+')':''}`}).join('、'));
   return L.join('\n');
 }
-const Q=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){id name level exp next_level_required_exp funds contribution population housing_capacity shipping_cost_map character{name character_id} organization{name cohort_price_ratios{id price_ratio}} terrain{name map_cells} cell_types{id name color shipping_cost} facility_masters{id name effect_text category_id size max_placeable_count gain_exp base_build_cost prerequisite_area_level base_population_capacity required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio}} facilities{id facility_id name x y size level is_building shipping_active required_workers{aptitude count} labor{operating_rate aptitudes{aptitude label required effective percent}} production_flows{name amount computed}} cohorts{cohort_id facility_id name count recruit_cost can_recruit aptitudes{aptitude value}} resources{resource_id name amount sell_rate buy_rate policy_sell_rate policy_buy_rate} events{name effect_text remain_turn importance can_resolve_self cost_summary x y has_location can_resolve_other help_requested locks_facility} support_npc{selected{effect_text}} policy{expected_income{min max} expected_expense{min max} expected_income_with_events{min max} expected_expense_with_events{min max} last_forecast_at forecast_daily_limit available_forecasts_today forecast_cost days_until_strategy_free ${RATION_FIELDS} ${STRATEGIES}}}}`;
+const Q=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){id name level exp next_level_required_exp funds contribution is_owner population housing_capacity shipping_cost_map character{name character_id} organization{name cohort_price_ratios{id price_ratio}} terrain{name map_cells} cell_types{id name color shipping_cost} facility_masters{id name effect_text category_id size max_placeable_count gain_exp base_build_cost prerequisite_area_level base_population_capacity required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio} allowed_cell_type_ids} facilities{id facility_id name x y size level is_building shipping_active required_workers{aptitude count} labor{operating_rate aptitudes{aptitude label required effective percent}} production_flows{name amount computed}} cohorts{cohort_id facility_id name count recruit_cost can_recruit aptitudes{aptitude value}} resources{resource_id name amount sell_rate buy_rate policy_sell_rate policy_buy_rate} events{name effect_text remain_turn importance can_resolve_self cost_summary x y has_location can_resolve_other help_requested locks_facility} support_npc{selected{effect_text}} policy{expected_income{min max} expected_expense{min max} expected_income_with_events{min max} expected_expense_with_events{min max} last_forecast_at forecast_daily_limit available_forecasts_today forecast_cost days_until_strategy_free ${RATION_FIELDS} ${STRATEGIES}}}}`;
 const AQ='query GetTerritoryAchievements($territoryId: ID!, $page: Int, $status: Rev2TerritoryAchievementStatusFilter){rev2GetTerritoryAchievements(territory_id:$territoryId,page:$page,status:$status){totalCount items{name condition_text reward_text progress_current progress_target is_cleared is_hidden rank}}}';
-async function fetchAch(id){const all=[];for(let p=1;p<=5;p++){const r=await fetch('/graphql?opname=GetTerritoryAchievements',{method:'POST',credentials:'include',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify({operationName:'GetTerritoryAchievements',variables:{territoryId:id,page:p,status:'UNCLEARED'},query:AQ})});const it=(await r.json())?.data?.rev2GetTerritoryAchievements?.items||[];all.push(...it);if(it.length<50)break}return all}
-// 実績は2026-12-07のAPI変更で別クエリに分離→取得して従来どおり achievements に差し込む
-async function fetchOne(id){const r=await fetch('/graphql?opname=GetTerritoryDetail',{method:'POST',credentials:'include',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify({operationName:'GetTerritoryDetail',variables:{id},query:Q})});const txt=await r.text();try{const o=JSON.parse(txt);const t=o?.data?.rev2GetTerritoryDetail;if(t){t.achievements=await fetchAch(id).catch(()=>[]);return JSON.stringify(o)}}catch(e){}return txt}
-async function refreshAll(list,onStep,sw){try{bases=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){bases={}}const errs=[];const sl=ms=>new Promise(r=>setTimeout(r,ms));
-  const parseT=txt=>{try{return JSON.parse(txt)?.data?.rev2GetTerritoryDetail}catch(e){return null}};const start=sw&&sw.get();let moved=false;
-  try{for(const [k,id] of list.entries()){onStep&&onStep(k+1,list.length);
-    try{let txt=await fetchOne(id);const t=parseT(txt);
-      if(sw&&t&&!t.achievements?.length&&!(t.funds>0)&&t.character?.character_id){await sw.change(t.character.character_id);moved=true;await sl(700);txt=await fetchOne(id)}
-      const m=ingest(txt);if(!/読み込みました/.test(m))errs.push(id+': '+m)}catch(e){errs.push(id+': '+e.message)}await sl(600)}}
-  finally{if(sw&&moved&&start){try{await sw.change(start)}catch(e){errs.push('元のキャラに戻せませんでした')}}}
-  return errs}
+async function fetchAch(id){
+  const all=[];
+  for(let p=1;p<=5;p++){
+    const r=await gql('GetTerritoryAchievements',AQ,{territoryId:String(id),page:p,status:'UNCLEARED'});
+    const a=r.rev2GetTerritoryAchievements;
+    if(!Array.isArray(a?.items))throw new Error('実績の取得結果が不完全です');
+    all.push(...a.items);if(a.items.length<50||all.length>=a.totalCount)break;
+  }
+  return all;
+}
+async function fetchOne(id){
+  const r=await gql('GetTerritoryDetail',Q,{id:String(id)}),t=r.rev2GetTerritoryDetail;
+  if(!t||String(t.id)!==String(id))throw new Error('拠点の取得結果が一致しません');
+  return t;
+}
+async function refreshAll(list,onStep,sw){
+  try{bases=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){bases={}}
+  const errs=[],sl=ms=>new Promise(r=>setTimeout(r,ms));
+  const start=sw&&sw.get(),canSwitch=!!start;let moved=false;
+  if(sw&&!canSwitch)errs.push('元の操作キャラが不明のため、キャラは切り替えず読み取りのみ行います。');
+  try{
+    for(const [k,id] of list.entries()){
+      onStep&&onStep(k+1,list.length);
+      try{
+        let t=await fetchOne(id);
+        if(canSwitch&&(t.is_owner===false||(t.is_owner!==true&&!(t.funds>0)))&&t.character?.character_id){
+          await sw.change(t.character.character_id);moved=true;await sl(700);t=await fetchOne(id);
+        }
+        // 非操作キャラの実績は取得できない。取得失敗と「未達成0件」も区別する。
+        let achievements=null;
+        if(t.is_owner!==false)try{achievements=await fetchAch(id)}catch(e){errs.push(id+': 実績: '+e.message)}
+        const m=ingestDetail({...t,achievements});
+        if(!/読み込みました/.test(m))errs.push(id+': '+m);
+      }catch(e){errs.push(id+': '+e.message)}
+      await sl(600);
+    }
+  }finally{if(moved){try{await sw.change(start)}catch(e){errs.push('元のキャラに戻せませんでした')}}}
+  return errs;
+}
 return {refreshAll,aiText,has:id=>!!bases[id]};
 })();
 
 // 「…」メニュー
-function copyOut(t,label){const done=()=>msg(label+'をコピーしました（'+t.length.toLocaleString()+'文字）');
-  return Promise.race([navigator.clipboard.writeText(t),new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),2000))]).then(done,()=>{const m=$('#copybox');m.style.display='flex';const ta=m.querySelector('textarea');ta.value=t;ta.focus();ta.select();msg('自動コピーできなかったので、出てきた欄からコピーしてください')})}
-async function runSummary(mode,onlyCur){if(busy)return;busy=true;const list=onlyCur?[cur]:ids.slice();
+async function copyOut(t,label){
+  let timer;
+  try{
+    if(!navigator.clipboard?.writeText)throw new Error('Clipboard API unavailable');
+    await Promise.race([navigator.clipboard.writeText(t),new Promise((_,rej)=>{timer=setTimeout(()=>rej(new Error('timeout')),2000)})]);
+    msg(label+'をコピーしました（'+t.length.toLocaleString()+'文字）');
+  }catch(e){
+    const m=$('#copybox');m.style.display='flex';const ta=m.querySelector('textarea');ta.value=t;ta.focus();ta.select();msg('自動コピーできなかったので、出てきた欄からコピーしてください');
+  }finally{if(timer!==undefined)clearTimeout(timer)}
+}
+async function runSummary(mode,onlyCur){if(busy||dialogOpen)return;setBusy(true);const list=onlyCur?[cur]:ids.slice();
   try{const sw=LS.get('arc-senbura-sumswitch',false)?{get:()=>active,change:async c=>{await changeChar(c);setActive(c)}}:null;
     const errs=await BRD.refreshAll(list,(k,n)=>msg(`まとめ用に読み込み中 ${k}/${n}…${sw?'（キャラを切り替えて読み、最後に戻します）':'（読み取りのみ）'}`),sw);renderTabs();
     const warning=errs.length?'注意: 一部の再取得に失敗。各拠点のデータ取得日時を確認してください。\n':'';
-    await copyOut(warning+BRD.aiText(mode,onlyCur?cur:undefined),onlyCur?'この拠点のまとめ（詳細）':mode==='brief'?'全拠点のまとめ（概要）':'全拠点のまとめ（詳細）');
+    await copyOut(warning+BRD.aiText(mode,onlyCur?list[0]:undefined,list),onlyCur?'この拠点のまとめ（詳細）':mode==='brief'?'全拠点のまとめ（概要）':'全拠点のまとめ（詳細）');
     if(errs.length)msg('一部読めませんでした: '+errs.join(' / '),1)}
-  catch(e){msg('まとめ作成に失敗: '+e.message,1)}busy=false}
+  catch(e){msg('まとめ作成に失敗: '+e.message,1)}finally{setBusy(false)}}
 $('#sumsw').checked=LS.get('arc-senbura-sumswitch',false);$('#sumsw').onchange=e=>LS.set('arc-senbura-sumswitch',e.target.checked);
 $('#more').onclick=e=>{e.stopPropagation();const m=$('#moremenu');m.style.display=m.style.display==='block'?'none':'block'};
 R.addEventListener('click',e=>{if(!e.target.closest('#moremenu')&&e.target.id!=='more'&&e.target.id!=='sumsw')$('#moremenu').style.display='none'});
@@ -854,8 +962,9 @@ function remodelOptions(f,fm){
   const out=[];
   for(const m of d.facility_masters){if(String(m.id)===String(f.facility_id)||String(m.id)==='1'||(m.size||1)!==sz||m.can_buy===false)continue;
     if(m.prerequisite_area_level>d.level)continue;
-    let ok=true,pr=100,br=100;for(let dy=0;dy<sz;dy++)for(let dx=0;dx<sz;dx++){const ct=String(cellT(f.x+dx,f.y+dy));if(m.allowed_cell_type_ids&&!m.allowed_cell_type_ids.map(String).includes(ct))ok=false;const lc=m.location_conditions?.find(l=>String(l.cell_type_id)===ct);if(lc&&!lc.acceptable)ok=false;if(dx===0&&dy===0&&lc){pr=lc.production_ratio??100;br=lc.building_cost_ratio??100}}
-    if(!ok)continue;const full=m.max_placeable_count>0&&(placed[m.id]||0)>=m.max_placeable_count;
+    const site=siteChecker(m,W(),H(),cellT,null)(f.x,f.y,sz);
+    if(!site.ok)continue;
+    const {pr,br}=site,full=m.max_placeable_count>0&&(placed[m.id]||0)>=m.max_placeable_count;
     const sd=shipDelta(l=>{const r=l.find(z=>z.key===String(f.id));if(r){r.fid=String(m.id);r.billable=m.production_materials?.length!==0}});
     out.push({m,pr,br,full,special:special.has(String(m.id)),sd});}
   out.sort((a,b)=>(b.special-a.special)||(a.full-b.full)||String(a.m.category_id).localeCompare(String(b.m.category_id))||a.m.base_build_cost-b.m.base_build_cost);
@@ -865,7 +974,7 @@ function remodelSection(f,fm){
   if(f.is_building)return '';
   const opts=remodelOptions(f,fm);if(!opts.length)return `<h3>改築</h3><p class="sub">同じ広さで、この地形に建てられる別の施設がありません。</p>`;
   const st=f.__rm||(f.__rm={to:'',imp:null,err:null,loading:false});
-  let h=`<h3>改築</h3><div class="sub">壊さずに同じ広さの別の施設へ建て替え。道路・橋の上位への差し替えは差額だけ。</div><div class="row" style="display:flex;gap:6px"><select id="rmTo"><option value="">建て替え先を選ぶ…</option>${opts.map(o=>`<option value="${esc(o.m.id)}" ${String(o.m.id)===st.to?'selected':''} ${o.full?'disabled':''}>${o.special?'★ ':''}${esc(o.m.name)}${o.full?'（上限）':''}${o.sd?`（輸送${o.sd>0?'+':''}${fmt(o.sd)}）`:''}</option>`).join('')}</select><button id="rmEst" ${st.to?'':'disabled'}>見積もり</button></div>`;
+  let h=`<h3>改築</h3><div class="sub">壊さずに同じ広さの別の施設へ建て替え。道路・橋の上位への差し替えは差額だけ。</div><div class="row" style="display:flex;gap:6px"><select id="rmTo"><option value="">建て替え先を選ぶ…</option>${opts.map(o=>`<option value="${esc(o.m.id)}" ${String(o.m.id)===st.to?'selected':''} ${o.full?'disabled':''}>${o.special?'★ ':''}${esc(o.m.name)}${o.full?'（上限）':''}${o.sd?`（輸送${o.sd>0?'+':''}${fmt(o.sd)}）`:''}</option>`).join('')}</select><button id="rmEst" ${st.to&&!st.loading?'':'disabled'}>見積もり</button></div>`;
   const o=opts.find(o=>String(o.m.id)===st.to);
   if(o){const prod=(o.m.production_materials||[]).map(p=>(resOf(p.resource_id)?.name||'')+Math.round(p.amount*o.pr/100)).join('・');
     h+=`<div class="sub">${prod?'生産/日 '+esc(prod)+'（×'+o.pr/100+'）・':''}輸送費 ${o.sd>0?'+':''}${fmt(o.sd??0)}/日（コンバイン込み）${(o.m.required_workers||[]).filter(w=>w.count>0).length?'・人員 '+o.m.required_workers.filter(w=>w.count>0).map(w=>esc(w.label)+w.count).join(' '):''}</div>`}
@@ -889,9 +998,16 @@ function remodelSection(f,fm){
     on('#rmGo',b=>b.onclick=()=>{ask(`${d.name}\n${f.name}(${f.x},${f.y}) を「${o.m.name}」に改築します。\n合計 約${fmt(total)}（予算${fmt(funds)}${buy?'＋購入約'+fmt(buy):''}）\n輸送費 ${o.sd>0?'+':''}${fmt(o.sd??0)}/日\n配属中の人員がどうなるかは公式の挙動しだいです。\n\nよろしいですか？`).then(async ok=>{if(!ok)return;
       act('改築',()=>M.remodel({facility_id:String(f.id),to_facility_master_id:String(o.m.id),rates}))});});
   }
-  on('#rmTo',s=>s.onchange=()=>{st.to=s.value;st.imp=null;st.err=null;renderSide()});
-  on('#rmEst',b=>b.onclick=async()=>{if(!st.to)return;st.loading=true;st.err=null;st.imp=null;renderSide();
-    try{await ensureOwner();st.imp=await remodelImpact(f.id,st.to)}catch(e){st.err='見積もりに失敗: '+e.message}st.loading=false;renderSide()});
+  on('#rmTo',s=>s.onchange=()=>{st.to=s.value;st.imp=null;st.err=null;st.request=null;st.loading=false;renderSide()});
+  on('#rmEst',b=>b.onclick=async()=>{
+    if(!st.to||st.loading||busy)return;
+    const source=d,to=st.to,request={};
+    const current=()=>d===source&&st.to===to&&st.request===request;
+    st.request=request;st.loading=true;st.err=null;st.imp=null;setBusy(true);renderSide();
+    try{await ensureOwner();if(!current())return;const imp=await remodelImpact(f.id,to);if(current())st.imp=imp}
+    catch(e){if(current())st.err='見積もりに失敗: '+e.message}
+    finally{if(st.request===request){st.request=null;st.loading=false}setBusy(false);if(d===source)renderSide()}
+  });
   return h;
 }
 function panePeople(){
@@ -964,7 +1080,7 @@ function payPlan(x){const pays=[],rates=[],cc=[],buy=[],err=[];let cost=0,funds=
   return {pays,rates,cc,buy,cost,funds,err,ok:!err.length&&pays.length>0}}
 const LOGK='arc-senbura-evlog';
 function addLog(e){const L=LS.get(LOGK,[]);L.unshift(e);LS.set(LOGK,L.slice(0,100))}
-let evx={},evxFor=null,evxBusy=false,showLog=0;
+let evx={},evxFor=null,evxSource=null,evxBusy=false,showLog=0;
 // 終わったイベントの見落とし防止：拠点ごとに見たイベントを覚えておき、一覧から消えたら結末をログに出す
 const SEENK='arc-senbura-evseen',ENDK='arc-senbura-evnew';
 const evOutcome=x=>{const st=String(x?.state||'');if(/fail|expire|timeout|abandon|失敗|終息/i.test(st))return 'fail';if(x?.is_finished||/success|resolv|complete|paid|解決/i.test(st))return 'ok';return '?'};
@@ -987,9 +1103,23 @@ async function trackEvents(id,t){if(trackBusy[id])return;trackBusy[id]=1;
     if(need.length){const a2=LS.get(SEENK,{});a2[id]={...(a2[id]||{}),...Object.fromEntries(need.filter(o=>a2[id]?.[o.id]).map(o=>[o.id,{...a2[id][o.id],...o}]))};LS.set(SEENK,a2)}
   }catch(e){console.warn('[専ブラ] trackEvents',e)}
   trackBusy[id]=0}
-async function loadEvx(force){if(!d||evxBusy)return;if(!force&&evxFor===cur+':'+d.__ts)return;evxBusy=true;evx={};
-  for(const e of d.events||[]){if(/解決不可/.test(e.cost_summary||''))continue;try{const [x,im]=await Promise.all([evDetail(e.id),evImpact(e.id).catch(()=>null)]);evx[e.id]={x,im,tot:impactTotal(im)}}catch(err){evx[e.id]={err:err.message}}}
-  evxFor=cur+':'+d.__ts;evxBusy=false;if(tab==='ev')renderSide()}
+async function loadEvx(force){
+  if(!d||evxBusy)return;
+  const source=d,id=cur,key=id+':'+source.__ts,current=()=>d===source&&cur===id;
+  if(!force&&evxSource===source&&evxFor===key)return;
+  evxBusy=true;const next={};
+  try{
+    for(const e of source.events||[]){
+      if(/解決不可/.test(e.cost_summary||''))continue;
+      try{
+        const [x,im]=await Promise.all([evDetail(e.id),evImpact(e.id).catch(()=>null)]);
+        if(!current())return;
+        next[e.id]={x,im,tot:impactTotal(im)};
+      }catch(err){if(!current())return;next[e.id]={err:err.message}}
+    }
+    if(current()){evx=next;evxFor=key;evxSource=source}
+  }finally{evxBusy=false;if(tab==='ev')renderSide()}
+}
 async function payOne(e,info){const p=payPlan(info.x);
   const r=await M.payEvent({event_id:String(e.id),payments:p.pays,rates:p.rates,cohort_costs:p.cc});
   addLog({id:String(e.id),at:new Date().toLocaleString('ja-JP'),base:d.name,name:e.name,ok:!!r?.is_finished||/success|resolved/i.test(r?.state||''),state:r?.state,text:txt(r?.success_html),eff:txt(r?.success_effect_html)});
@@ -1000,7 +1130,7 @@ function paneEv(){
   const logHtml=logs.length?`<details ${showLog?'open':''} id="evlog"><summary><b>解決ログ（${logs.length}）</b></summary>${logs.map(l=>`<div class="card"><div class="row"><b>${esc(l.name)}</b>${l.ended?`<span class="${l.outcome==='fail'?'bad':l.outcome==='ok'?'good':'sub'}">${l.outcome==='ok'?'解決済み（専ブラの外）':l.outcome==='fail'?'失敗・終息':'終了（結果不明）'}</span>`:''}<span class="sub">${esc(l.base)}・${esc(l.at)}</span></div>${l.eff?`<div class="${l.outcome==='fail'?'bad':'good'}" style="white-space:pre-wrap">${esc(l.eff)}</div>`:''}<div style="white-space:pre-wrap">${esc(l.text||'（メッセージなし）')}</div></div>`).join('')}<button data-clrlog>ログを消す</button></details>`:'';
   if(!ev.length)return '<p class="sub">進行中のイベントはありません。</p>'+logHtml;
   if(isHidden())return '<p class="bad">操作キャラではないので、イベントの支払い情報が見えません。↻（タブでキャラも切替をオン）で読み直してください。</p>'+logHtml;
-  if(evxFor!==cur+':'+d.__ts){setTimeout(()=>loadEvx(),0);return '<p class="sub">イベントの詳細と差分を計算中…</p>'+logHtml}
+  if(evxSource!==d||evxFor!==cur+':'+d.__ts){setTimeout(()=>loadEvx(),0);return '<p class="sub">イベントの詳細と差分を計算中…</p>'+logHtml}
   const plus=ev.filter(e=>{const i=evx[e.id];return i?.tot&&i.tot.min>0&&i.x?.can_pay&&payPlan(i.x).ok});
   let h=`<h3>イベント（${ev.length}）</h3>`;
   if(plus.length)h+=`<div class="card"><div class="row"><span>差分の予算換算がプラス：<b>${plus.length}件</b>（${plus.map(e=>esc(e.name)).join('、')}）</span><button class="go" data-evall>まとめて解決</button></div></div>`;
@@ -1182,24 +1312,42 @@ const AQ=`query GetTerritoryAchievements($territoryId: ID!, $page: Int!, $status
 M.ackAch=data=>gql('Rev2AcknowledgeTerritoryAchievementClears','mutation Rev2AcknowledgeTerritoryAchievementClears($data: Rev2AcknowledgeTerritoryAchievementClearsInput!) { rev2AcknowledgeTerritoryAchievementClears(data: $data) { id achievement_id name } }',{data});
 M.favAch=data=>gql('Rev2SetTerritoryAchievementFavorite','mutation Rev2SetTerritoryAchievementFavorite($data: Rev2SetTerritoryAchievementFavoriteInput!) { rev2SetTerritoryAchievementFavorite(data: $data) { id achievement_id is_favorite } }',{data}).then(x=>x.rev2SetTerritoryAchievementFavorite);
 const CT_JA={AchievementCleared:'実績',ArcContribution:'貢献',ArcDuration:'継続',ArcLevel:'レベル',CellDeveloped:'整地',CohortAssigned:'配属',CohortOwned:'人材',CompassTopView:'真上視点',CompassTurned:'回転',EventCleared:'イベント解決',EventSelfResolved:'自力解決',EventTagCleared:'イベント種別',FacilityCategoryLevelCount:'施設種別',FacilityLevel:'施設Lv',ForecastReported:'報告',HelpCallAnswered:'救援',HelpCallRequested:'救援要請',HelpTopContributor:'救援上位',RemoteFacilityFreeShipping:'輸送',ResourceBought:'購入',ResourceDonated:'寄付',ResourceSold:'売却',ResourceTransferred:'輸送(資源)',StrategySet:'定期取引'};
-let ach={for:null,status:'UNCLEARED',type:'',page:1,data:null,busy:false,sort:'near'};
+let ach={for:null,source:null,status:'UNCLEARED',type:'',page:1,data:null,error:null,busy:false,sort:'near'};
+const achKey=()=>cur+':'+ach.status+':'+ach.type+':'+ach.page;
 function learnReward(items){let ch=0;for(const it of items||[]){const re=/([^、,\s（(]+)×\d+（未消費の所持品/g;let m;while(m=re.exec(it.reward_text||'')){if(rewardFac[m[1]]!==it.name){rewardFac[m[1]]=it.name;ch=1}}}if(ch)LS.set('arc-senbura-rewardfac',rewardFac)}
-async function loadAch(){if(ach.busy)return;ach.busy=true;try{const r=await gql('GetTerritoryAchievements',AQ,{territoryId:cur,page:ach.page,status:ach.status,conditionType:ach.type||null});ach.data=r.rev2GetTerritoryAchievements;learnReward(ach.data.items);ach.for=cur+':'+ach.status+':'+ach.type+':'+ach.page}catch(e){msg('実績の読み込み失敗: '+e.message,1)}ach.busy=false;if(tab==='ach')renderSide()}
+async function loadAch(){
+  if(!d||ach.busy)return;
+  const source=d,key=achKey(),vars={territoryId:cur,page:ach.page,status:ach.status,conditionType:ach.type||null};
+  const current=()=>d===source&&achKey()===key;
+  ach.busy=true;
+  try{
+    const r=await gql('GetTerritoryAchievements',AQ,vars),data=r.rev2GetTerritoryAchievements;
+    if(!current())return;
+    if(!Array.isArray(data?.items))throw new Error('実績の取得結果が不完全です');
+    learnReward(data.items);ach.data=data;ach.error=null;ach.for=key;ach.source=source;
+  }catch(e){
+    if(current()){ach.data=null;ach.error=e.message;ach.for=key;ach.source=source;msg('実績の読み込み失敗: '+e.message,1)}
+  }finally{ach.busy=false;if(tab==='ach')renderSide()}
+}
 function paneAch(){
   const c=d.achievement_completion,pend=d.pending_achievement_clears||[];
   let h=`<h3>実績${c?`（${c.cleared}/${c.total}${c.cleared_hidden?'・隠し'+c.cleared_hidden:''}）`:''}</h3>`;
   if(pend.length){h+=`<div class="card" style="border-color:#5fd39a"><b class="good">★ 新しく達成（${pend.length}）</b>${pend.map(p=>`<div style="margin-top:6px"><b>${esc(p.name)}</b> <span class="sub">${esc(p.condition_text||'')}</span><div class="good">${esc(p.reward_text)}</div>${p.clear_comment?`<details><summary class="sub">コメント</summary><div class="sub" style="white-space:pre-wrap">${esc(p.clear_comment)}</div></details>`:''}</div>`).join('')}
     <div class="row" style="display:flex;justify-content:flex-end"><button data-ack>確認した（既読にする）</button></div><div class="sub">報酬は達成した時点で入っています。既読にすると公式のお知らせも消えます。</div></div>`;
-    on('[data-ack]',b=>b.onclick=()=>act('実績の既読',async()=>{await M.ackAch({territory_id:cur,ids:pend.map(p=>p.id)});return '既読にしました'}))}
-  const key=cur+':'+ach.status+':'+ach.type+':'+ach.page;
-  const A=ach.data,sc=A?.status_counts;
+    on('[data-ack]',b=>b.onclick=()=>{ask(`${d.name}\n未読の実績${pend.length}件を既読にします。予算は使いません。\n\nよろしいですか？`).then(ok=>{if(ok)act('実績の既読',async()=>{await M.ackAch({territory_id:cur,ids:pend.map(p=>p.id)});return '既読にしました'})})})}
+  const key=achKey(),valid=ach.for===key&&ach.source===d;
+  const A=valid?ach.data:null,sc=A?.status_counts;
   h+=`<div class="row" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${[['UNCLEARED','未達成'],['CLEARED','達成'],['FAVORITE','お気に入り'],['ALL','すべて']].map(([k,l])=>`<button data-ast="${k}" class="${ach.status===k?'on':''}">${l}${sc?' '+sc[{UNCLEARED:'uncleared',CLEARED:'cleared',FAVORITE:'favorite',ALL:'all'}[k]]:''}</button>`).join('')}
    <select id="actype"><option value="">種類：すべて</option>${(A?.condition_types||[]).map(t=>`<option value="${esc(t)}" ${ach.type===t?'selected':''}>${esc(CT_JA[t]||t)}</option>`).join('')}</select>
    <select id="acsort"><option value="near" ${ach.sort==='near'?'selected':''}>達成が近い順</option><option value="order" ${ach.sort==='order'?'selected':''}>公式の順</option></select></div>`;
   on('[data-ast]',b=>b.onclick=()=>{ach.status=b.dataset.ast;ach.page=1;loadAch()});
   on('#actype',s=>s.onchange=()=>{ach.type=s.value;ach.page=1;loadAch()});
   on('#acsort',s=>s.onchange=()=>{ach.sort=s.value;renderSide()});
-  if(ach.for!==key||!A){setTimeout(()=>loadAch(),0);return h+'<p class="sub">読み込み中…</p>'}
+  if(valid&&ach.error&&!ach.busy){
+    on('[data-achretry]',b=>b.onclick=()=>{ach.for=null;loadAch();renderSide()});
+    return h+'<p class="bad">'+esc(ach.error)+'</p><button data-achretry>再読み込み</button>';
+  }
+  if(!valid||!A){if(!ach.busy)setTimeout(()=>loadAch(),0);return h+'<p class="sub">読み込み中…</p>'}
   let items=A.items.slice();if(ach.sort==='near')items.sort((a,b)=>(a.is_cleared-b.is_cleared)||((b.progress_target?b.progress_current/b.progress_target:0)-(a.progress_target?a.progress_current/a.progress_target:0)));
   h+=items.map(it=>{const pct=it.progress_target?Math.min(100,Math.floor(it.progress_current*100/it.progress_target)):0;
     return `<div class="card"><div class="row"><b>${it.is_cleared?'✔ ':''}${esc(it.name)}</b><span><span class="chip">${esc(it.tag||CT_JA[it.condition_type]||'')}</span><button data-afav="${esc(it.achievement_id)}" data-v="${it.is_favorite?0:1}" title="お気に入り" style="min-height:24px;padding:0 6px">${it.is_favorite?'★':'☆'}</button></span></div>
@@ -1208,7 +1356,13 @@ function paneAch(){
   const pages=Math.max(1,Math.ceil((A.totalCount||0)/50));
   if(pages>1){h+=`<div class="row" style="display:flex;gap:6px;justify-content:center"><button data-apg="-1" ${ach.page<=1?'disabled':''}>前</button><span>${ach.page}/${pages}</span><button data-apg="1" ${ach.page>=pages?'disabled':''}>次</button></div>`;
     on('[data-apg]',b=>b.onclick=()=>{ach.page+= +b.dataset.apg;loadAch()})}
-  on('[data-afav]',b=>b.onclick=async()=>{if(busy)return;try{await ensureOwner();const r=await M.favAch({territory_id:cur,achievement_id:b.dataset.afav,is_favorite:b.dataset.v==='1'});msg(r.is_favorite?'お気に入りにしました':'お気に入りを外しました');ach.for=null;loadAch()}catch(e){msg('お気に入りに失敗: '+e.message,1)}});
+  on('[data-afav]',b=>b.onclick=()=>{
+    const id=b.dataset.afav,favorite=b.dataset.v==='1',item=A.items.find(i=>String(i.achievement_id)===id);
+    if(!item)return;
+    ask(`${d.name}\n実績「${item.name}」をお気に入り${favorite?'に追加':'から外す'}。予算は使いません。\n\nよろしいですか？`).then(ok=>{
+      if(ok)act('お気に入り',async()=>{const r=await M.favAch({territory_id:cur,achievement_id:id,is_favorite:favorite});ach.for=null;return r.is_favorite?'お気に入りにしました':'お気に入りを外しました'});
+    });
+  });
   return h;
 }
 function paneList(){
@@ -1221,7 +1375,7 @@ R.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data
 // ステシ（/character/detail/r2p…）に「○○の領地へ」：そのキャラに切り替えて領地を開き、専ブラも開く
 function updGo(){const cm=location.pathname.match(/r2p\d+/);const b=$('#goTerr');const bd=LS.get('arc-board-v1',{});const all={...Object.fromEntries(Object.entries(bd).map(([i,b])=>[i,{name:b.name,char:b.char,cid:b.cid}])),...names};const hit=cm&&Object.entries(all).find(([,n])=>n.cid===cm[0]);
   if(!hit){b.style.display='none';return}b.style.display='block';b.textContent=(hit[1].char||hit[1].name)+'の領地へ';
-  b.onclick=async()=>{b.disabled=true;try{if(hit[1].cid!==active){await changeChar(hit[1].cid);setActive(hit[1].cid)}}catch(e){b.disabled=false;b.textContent='キャラ切替に失敗しました';return}location.assign('/territory/'+hit[0]+'#senbura')}}
+  b.onclick=async()=>{if(busy||dialogOpen)return;b.disabled=true;try{if(hit[1].cid!==active){await changeChar(hit[1].cid);setActive(hit[1].cid)}}catch(e){b.disabled=false;b.textContent='キャラ切替に失敗しました';return}location.assign('/territory/'+hit[0]+'#senbura')}}
 updGo();{let lh=location.href;setInterval(()=>{if(location.href!==lh){lh=location.href;updGo()}},1000)}
 if(location.hash==='#senbura-pol')tab='pol';
 if(/#senbura/.test(location.hash))openApp();
