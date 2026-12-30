@@ -39,6 +39,13 @@ test('配給係数、食料と水の繰越、在庫の日数',()=>{
   assert.equal(w.days,2);
   assert.equal(w.perDayFunds,30);
 });
+test('前日の余りは価値なので、配給単価で割って人分にする',()=>{
+  const {rationCalc}=runInNewContext(section('function netProd(', 'function paneRation(')+'({rationCalc})',{d:{facilities:[]}});
+  const w=rationCalc([{resource_id:9,ration_type:'WATER',base_price:2000,resource_amount:61,eat_from_resources:true}],
+    {level:2,portions_per_person:3.2,population:89,water_unit_price:2000,water_leftover:400}).WATER;
+  assert.equal(w.stock,61.2);
+  assert.equal(w.need,285);
+});
 test('通常表示とまとめで同じ配給と戦略を取得',()=>{
   for(const q of [api.DQ,BRD.Q]){
     assert.match(q,/expected_ration_with_events\{food_short/);

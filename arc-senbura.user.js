@@ -1083,7 +1083,7 @@ function rationCalc(items,R0){const out={};
       const pr=netProd(i.resource_id);const feeds=i.eat_from_resources||(i.keep_amount||0)>0;
       if(i.is_risky){risky+=usable*per;continue}
       stock+=usable*per;if(feeds&&pr>0)supply+=pr*per}
-    const lo=(k==='FOOD'?R0.food_leftover:R0.water_leftover)||0;stock+=lo;
+    const lo=(k==='FOOD'?R0.food_leftover:R0.water_leftover)||0;stock+=lo/up; // 繰越の余りは「人分」ではなく価値（base_price と同じ単位）
     const gap=need-supply;out[k]={need,supply,stock,risky,unit:up,days:gap>0?stock/gap:null,perDayFunds:gap>0?gap*up/1000:0}}
   return out}
 function rationSum(){const R0=d?.policy?.ration;if(!R0)return null;return rationCalc(R0.items,R0)}
