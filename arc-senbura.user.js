@@ -31,7 +31,7 @@ const DQ=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){
  character{character_id name} organization{name cohort_price_ratios{id price_ratio}}
  terrain{name map_width map_height map_cells}
  cell_types{id name color shipping_cost develop_costs{to_cell_type_id cost}}
- facility_masters{id name move_cost category_id size prerequisite_area_level max_placeable_count max_count_in_account account_placed_count can_destroy base_build_cost base_destroy_cost gain_exp base_population_capacity effect_text required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio} allowed_cell_type_ids remodel_target_ids can_buy}
+ facility_masters{id name move_cost category_id size prerequisite_area_level max_placeable_count max_count_in_account account_placed_count can_destroy base_build_cost base_destroy_cost gain_exp base_population_capacity max_level max_level_relative_to_area_level effect_text required_workers{aptitude label count} building_materials{resource_id amount} production_materials{resource_id amount} location_conditions{cell_type_id acceptable building_cost_ratio production_ratio} allowed_cell_type_ids remodel_target_ids can_buy}
  facility_categories{id name}
  facilities{id facility_id name x y size level is_building shipping_active days_until_removable image_url tile_id tile_source_type is_specializing
    cohorts{id cohort_id specialization_id name count facility_id aptitude aptitudes{aptitude label value}}
@@ -804,12 +804,24 @@ function paneCell(){
       act('整地',()=>M.develop({territory_id:cur,x,y,cell_type_id:String(to),rates:[]}))});})}
   return h;
 }
+// 増築の費用（公式画面と同じ式: 基本値 × 2^今のLv × 立地の建築費%）。書き込みはせず、目安だけを出す。
+function upgradeInfo(f,fm,areaLv,ratioPct){
+  const lv=Number(f.level)||0,max=fm.max_level_relative_to_area_level?Math.max(0,Number(areaLv)+Number(fm.max_level)):Number(fm.max_level);
+  if(f.is_building||lv<1||!(max>lv))return null;
+  const k=2**lv*(ratioPct||100),c=v=>Math.trunc((v*k+99)/100);
+  return {from:lv,to:lv+1,max,funds:c(fm.base_build_cost||0),materials:(fm.building_materials||[]).map(m=>({resource_id:m.resource_id,amount:c(m.amount)}))};
+}
+function upgradeCard(f,fm){
+  let ratio=100;for(let a=0;a<(f.size||1);a++)for(let b=0;b<(f.size||1);b++){const l=(fm.location_conditions||[]).find(l=>String(l.cell_type_id)===String(cellT(f.x+b,f.y+a)));if(l?.building_cost_ratio>ratio)ratio=l.building_cost_ratio}
+  const u=upgradeInfo(f,fm,d.level,ratio);if(!u)return '';
+  return `<details class="card"><summary><b>増築できます</b> Lv${u.from}→${u.to}（上限Lv${u.max}）</summary><div>予算 ${fmt(u.funds)}${u.materials.map(m=>{const q=resOf(m.resource_id);return '、'+esc(q?.name||'資源'+m.resource_id)+' '+fmt(m.amount)+(q&&!isHidden()&&q.amount<m.amount?`<span class="bad">（不足${fmt(m.amount-q.amount)}）</span>`:'')}).join('')}</div><div class="sub">Lv2の実例では生産・消費・効果範囲・住居の定員が2倍、必要な人員が職種ごとに+1。増築は公式画面で行います。</div></details>`;
+}
 function paneFacility(f){
   const fm=fmOf(f.facility_id)||{};const rate=f.labor?.operating_rate;
   let h=`<div class="card"><div class="row"><b>${esc(f.name)}</b><span class="sub">Lv${f.level??1}${f.is_building?' <span class="bad">建築中</span>':''}${f.is_specializing?' <span class="chip">特殊化申請中</span>':''}${f.tile_source_type&&f.tile_source_type!=='NONE'?' <span class="chip">見た目:'+esc(f.tile_source_type)+'</span>':''}</span></div>${f.image_url?`<img src="${esc(f.image_url)}" alt="" style="max-width:96px;max-height:96px;display:block;margin:4px 0">`:''}
   <div>稼働率 <b class="${rate!=null&&rate<100?'bad':'good'}">${rate??'-'}%</b>　${(f.production_flows||[]).map(p=>esc(p.name)+' '+(p.computed>0?'+':'')+fmt(p.computed??p.amount)).join('、')}</div>
   ${fm.effect_text?`<div style="white-space:pre-wrap">効果　${esc(fm.effect_text)}</div>`:''}
-  ${(f.building_materials||[]).filter(b=>b.paid_amount<b.required_amount).length?`<div class="bad">未払い資材: ${f.building_materials.filter(b=>b.paid_amount<b.required_amount).map(b=>esc(b.name)+' '+b.paid_amount+'/'+b.required_amount).join('、')}（支払いは公式画面で）</div>`:''}</div>`;
+  ${(f.building_materials||[]).filter(b=>b.paid_amount<b.required_amount).length?`<div class="bad">未払い資材: ${f.building_materials.filter(b=>b.paid_amount<b.required_amount).map(b=>esc(b.name)+' '+b.paid_amount+'/'+b.required_amount).join('、')}（支払いは公式画面で）</div>`:''}</div>`+upgradeCard(f,fm);
   const req=(f.required_workers||fm.required_workers||[]).filter(w=>w.count>0);
   if(req.length){
     // 現在の配置（編集用）

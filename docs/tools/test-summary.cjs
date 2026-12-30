@@ -156,3 +156,15 @@ test('未配属を他職種で二重に数えず、配置案を作っても募�
   assert.equal(poolLeft(c,st,asg),0);
   assert.equal(d.__hire,undefined);
 });
+
+test('増築の費用は基本値×2^Lv×立地、上限は発展Lv連動も見る',()=>{
+  const {upgradeInfo}=runInNewContext(section('function upgradeInfo(', 'function upgradeCard(')+'({upgradeInfo})',{});
+  const hq={max_level:0,max_level_relative_to_area_level:true,base_build_cost:5000,building_materials:[{resource_id:'3',amount:1000}]};
+  assert.equal(upgradeInfo({level:1},hq,1,100),null);
+  const u=upgradeInfo({level:1},hq,2,100);
+  assert.deepEqual([u.funds,u.to,u.materials[0].amount],[10000,2,2000]);
+  const mine={max_level:2,max_level_relative_to_area_level:false,base_build_cost:1100,building_materials:[]};
+  assert.equal(upgradeInfo({level:1},mine,2,150).funds,3300);
+  assert.equal(upgradeInfo({level:2},mine,2,150),null);
+  assert.equal(upgradeInfo({level:0,is_building:true},mine,2,100),null);
+});
