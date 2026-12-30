@@ -27,8 +27,11 @@ const api=runInNewContext([
 });
 const {BRD}=api;
 test('配給係数、食料と水の繰越、在庫の日数',()=>{
-  assert.deepEqual([1,2,3,4,5].map(api.rationFactor),[2,6,12,20,30]);
-  const r={level:2,population:10,food_debt:1,water_debt:3};
+  assert.equal(api.rationFactor({level:1}),2);
+  assert.equal(api.rationFactor({level:2}),null);
+  assert.equal(api.rationNeed({level:2,population:10},'FOOD'),null);
+  assert.equal(api.rationNeed({level:2,portions_per_person:3.2,population:89,food_unit_price:1000},'FOOD'),285);
+  const r={level:2,portions_per_person:6,population:10,food_debt:1,water_debt:3};
   assert.equal(api.rationNeed(r,'FOOD'),66);
   assert.equal(api.rationNeed(r,'WATER'),78);
   const w=api.rationSum().WATER;
@@ -40,7 +43,7 @@ test('通常表示とまとめで同じ配給と戦略を取得',()=>{
   for(const q of [api.DQ,BRD.Q]){
     assert.match(q,/expected_ration_with_events\{food_short/);
     assert.match(q,/strategies\{id name is_active/);
-    assert.match(q,/ration\{level population/);
+    assert.match(q,/ration\{level population portions_per_person/);
     assert.doesNotMatch(q,/mutation|\$\{/);
     let n=0;
     for(const c of q){if(c==='{')n++;if(c==='}')n--;assert.ok(n>=0)}

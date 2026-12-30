@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         A.R.C. 専ブラ
 // @namespace    arc-senbura
-// @version      0.9.2
+// @version      0.9.4
 // @description  rev2の領地を「左に正方形の地図・右に操作パネル」で操作する。書き込みは毎回確認してから。
 // @match        https://rev2.reversion.jp/*
 // @homepageURL  https://github.com/Mamiki765/arc-senbura
@@ -23,7 +23,7 @@ async function gql(op,query,variables){
   return j.data;
 }
 // 通常表示と「まとめ」で同じ配給・定期取引の項目を読む。
-const RATION_FIELDS=`ration{level population food_unit_price water_unit_price items{resource_id name ration_type is_risky display_order recommended_rank base_price market_price buy_rate resource_amount store_amount keep_amount eat_from_resources} funds food_debt water_debt food_leftover water_leftover food_risky_leftover water_risky_leftover}
+const RATION_FIELDS=`ration{level population portions_per_person food_unit_price water_unit_price items{resource_id name ration_type is_risky display_order recommended_rank base_price market_price buy_rate resource_amount store_amount keep_amount eat_from_resources} funds food_debt water_debt food_leftover water_leftover food_risky_leftover water_risky_leftover}
    expected_ration{food_short water_short food_compensated water_compensated hungry thirsty fatigue risk_persons risk_probability} expected_ration_with_events{food_short water_short food_compensated water_compensated hungry thirsty fatigue risk_persons risk_probability}`;
 const STRATEGIES=`strategies{id name is_active resource_settings{resource_id auto_sell max_unsellable limit_sell_order auto_buy max_buyable limit_buy_order}}`;
 const DQ=`query GetTerritoryDetail($id: ID!){rev2GetTerritoryDetail(id:$id){
@@ -576,7 +576,7 @@ function diffText(b){const s=b.snap;if(!s)return '';const out=[];
 function rationText(b){
   const r=b.ration;
   if(!r||b.stale)return '配給: 未取得（操作キャラで再取得）';
-  const parts=['配給: 必要量（換算） 食料'+rationNeed(r,'FOOD')+'・水'+rationNeed(r,'WATER')+' / 1人あたり各'+rationFactor(r.level)];
+  const parts=[rationFactor(r)==null?'配給: 必要量は不明（配給の係数が未取得。操作キャラで再取得）':'配給: 必要量（換算） 食料'+rationNeed(r,'FOOD')+'・水'+rationNeed(r,'WATER')+' / 1人あたり各'+rationFactor(r)];
   const forecast=(e,label)=>label+' 水不足'+e.water_short+'・補填'+e.water_compensated+' 食料不足'+e.food_short+'・補填'+e.food_compensated+
     ' 空腹'+e.hungry+'・渇き'+e.thirsty+'・疲弊'+e.fatigue+' リスク'+e.risk_persons+'人分（病気'+(e.risk_probability==null?'不明':Math.round(e.risk_probability*100)+'%')+'）';
   if(b.expected)parts.push(forecast(b.expected,'公式見込み'));
@@ -759,7 +759,7 @@ function hiringSection(w,need,pool,st,asg,changed){
   options.forEach((p,i)=>{
     const key=w.aptitude+':'+i;
     const names=[...p.counts].map(([a,n])=>esc(a.c.name)+'×'+n).join('・');
-    const extra=p.heads*rationFactor(d.level);
+    const rf=rationFactor(d.policy?.ration||d),extra=rf==null?'？':Math.ceil(p.heads*rf-1e-9);
     h+=`<div class="row"><span>${names}（${p.heads}人）<br>約${fmt(p.cost)} ・ ${p.cost>d.funds?'予算不足':'残り約'+fmt(d.funds-p.cost)}
       <br><span class="sub">食料・水 各+${extra}人分/日</span></span>
       <button data-recruit-plan="${esc(key)}" ${locked||p.cost>d.funds?'disabled':''}>募集欄へ</button></div>`;
@@ -1057,12 +1057,15 @@ function ratDraft(){const R0=d.policy?.ration;if(!R0)return null;const key=cur+'
 // 資源の1日の増減（施設の生産・消費の合計）
 function netProd(rid){let n=0;for(const f of d.facilities||[]){if(f.is_building)continue;for(const p of f.production_flows||[])if(String(p.resource_id)===String(rid))n+=(p.computed??p.amount)||0}return n}
 // 種類ごと：在庫（人分）、1日に必要な人分、1日に入ってくる人分、何日もつか（リスクありは除く）
-// /page/updates/112。食料と水の不足繰越は別々に計上する。
-function rationFactor(level){const lv=Math.max(1,Number(level)||1);return lv*(lv+1)}
-function rationNeed(r,k){return (Number(r.population)+(Number(k==='FOOD'?r.food_debt:r.water_debt)||0))*rationFactor(r.level)}
+// 1人1日の必要量は公式の portions_per_person（発展Lvと発展度で変わる）。食料と水の不足繰越は別々に計上する。
+// 係数が無い古い保存データは、Lv1だけ2とみなし、Lv2以上は不明（null）にする。
+function rationFactor(r){const v=Number(r?.portions_per_person);return v>0?v:Number(r?.level)===1?2:null}
+function rationNeed(r,k){const f=rationFactor(r);if(f==null)return null;const food=k==='FOOD',unit=Number(food?r.food_unit_price:r.water_unit_price)||1000;
+  const people=Number(r.population)+(Number(food?r.food_debt:r.water_debt)||0);
+  return Math.ceil(Math.floor(Math.round(f*100)*unit/100)*people/unit)}
 function rationCalc(items,R0){const out={};
   for(const k of ['FOOD','WATER']){const up=k==='FOOD'?R0.food_unit_price:R0.water_unit_price;if(!(up>0))continue;
-    const need=rationNeed(R0,k);
+    const need=rationNeed(R0,k);if(need==null)continue;
     let stock=0,supply=0,risky=0;
     for(const i of items.filter(i=>i.ration_type===k)){const per=(i.base_price||0)/up;const usable=(i.store_amount||0)+(i.eat_from_resources?(i.resource_amount||0):0);
       const pr=netProd(i.resource_id);const feeds=i.eat_from_resources||(i.keep_amount||0)>0;
@@ -1077,7 +1080,7 @@ function paneRation(){
   const dr=ratDraft(),c=rationCalc(dr.items,R0),E=d.policy.expected_ration,E2=d.policy.expected_ration_with_events;
   const dirty=JSON.stringify(dr.items.map(i=>[i.keep_amount,i.eat_from_resources]))!==JSON.stringify([...R0.items].sort((a,b)=>(a.display_order??0)-(b.display_order??0)).map(i=>[i.keep_amount,i.eat_from_resources]));
   const pct=v=>v==null?'-':Math.round(v*100)+'%';
-  let h=`<h3>配給</h3><div class="card"><div>住民 <b>${fmt(R0.population)}</b>人・発展Lv${R0.level}（1人1日 食料・水それぞれ${rationFactor(R0.level)}人分）　予算 ${fmt(R0.funds)}</div>`;
+  let h=`<h3>配給</h3><div class="card"><div>住民 <b>${fmt(R0.population)}</b>人・発展Lv${R0.level}（1人1日 食料・水それぞれ${rationFactor(R0)??'？'}人分）　予算 ${fmt(R0.funds)}</div>`;
   for(const [k,lab,ic] of [['WATER','水','💧'],['FOOD','食料','🍞']]){const x=c[k];if(!x)continue;
     h+=`<div style="margin-top:4px">${ic}<b>${lab}</b>：在庫 <b>${fmt(x.stock)}</b>人分 ／ 1日 必要 ${fmt(x.need)}・生産 ${fmt(x.supply)} → ${x.days==null?'<b class="good">毎日まかなえる</b>':`<b class="${x.days<3?'bad':''}">あと約${x.days.toFixed(1)}日</b>（尽きたら予算で補填、目安 約${fmt(x.perDayFunds)}/日）`}${x.risky?`<span class="sub">　リスクあり ${fmt(x.risky)}人分</span>`:''}</div>`}
   h+=`<div class="sub" style="margin-top:4px">※日数は専ブラの概算（食料庫＋「所有資源から消費」がオンの在庫÷（必要−毎日の生産）。リスクありは除く）。予算の目安は1人分の単価で計算。${E?'今日の正確な分は下の公式の見込み。':''}</div></div>`;
