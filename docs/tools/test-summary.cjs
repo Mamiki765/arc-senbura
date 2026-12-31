@@ -27,8 +27,11 @@ const api=runInNewContext([
 });
 const {BRD}=api;
 test('配給係数、食料と水の繰越、在庫の日数',()=>{
-  assert.deepEqual([1,2,3,4,5].map(api.rationFactor),[2,6,12,20,30]);
-  const r={level:2,population:10,food_debt:1,water_debt:3};
+  assert.equal(api.rationFactor({level:1}),2);
+  assert.equal(api.rationFactor({level:2}),null);
+  assert.equal(api.rationNeed({level:2,population:10},'FOOD'),null);
+  assert.equal(api.rationNeed({level:2,portions_per_person:3.2,population:89,food_unit_price:1000},'FOOD'),285);
+  const r={level:2,portions_per_person:6,population:10,food_debt:1,water_debt:3};
   assert.equal(api.rationNeed(r,'FOOD'),66);
   assert.equal(api.rationNeed(r,'WATER'),78);
   const w=api.rationSum().WATER;
@@ -36,11 +39,18 @@ test('配給係数、食料と水の繰越、在庫の日数',()=>{
   assert.equal(w.days,2);
   assert.equal(w.perDayFunds,30);
 });
+test('前日の余りは価値なので、配給単価で割って人分にする',()=>{
+  const {rationCalc}=runInNewContext(section('function netProd(', 'function paneRation(')+'({rationCalc})',{d:{facilities:[]}});
+  const w=rationCalc([{resource_id:9,ration_type:'WATER',base_price:2000,resource_amount:61,eat_from_resources:true}],
+    {level:2,portions_per_person:3.2,population:89,water_unit_price:2000,water_leftover:400}).WATER;
+  assert.equal(w.stock,61.2);
+  assert.equal(w.need,285);
+});
 test('通常表示とまとめで同じ配給と戦略を取得',()=>{
   for(const q of [api.DQ,BRD.Q]){
     assert.match(q,/expected_ration_with_events\{food_short/);
     assert.match(q,/strategies\{id name is_active/);
-    assert.match(q,/ration\{level population/);
+    assert.match(q,/ration\{level population portions_per_person/);
     assert.doesNotMatch(q,/mutation|\$\{/);
     let n=0;
     for(const c of q){if(c==='{')n++;if(c==='}')n--;assert.ok(n>=0)}
@@ -152,4 +162,16 @@ test('未配属を他職種で二重に数えず、配置案を作っても募�
   b.onclick();
   assert.equal(poolLeft(c,st,asg),0);
   assert.equal(d.__hire,undefined);
+});
+
+test('増築の費用は基本値×2^Lv×立地、上限は発展Lv連動も見る',()=>{
+  const {upgradeInfo}=runInNewContext(section('function upgradeInfo(', 'function upgradeCard(')+'({upgradeInfo})',{});
+  const hq={max_level:0,max_level_relative_to_area_level:true,base_build_cost:5000,building_materials:[{resource_id:'3',amount:1000}]};
+  assert.equal(upgradeInfo({level:1},hq,1,100),null);
+  const u=upgradeInfo({level:1},hq,2,100);
+  assert.deepEqual([u.funds,u.to,u.materials[0].amount],[10000,2,2000]);
+  const mine={max_level:2,max_level_relative_to_area_level:false,base_build_cost:1100,building_materials:[]};
+  assert.equal(upgradeInfo({level:1},mine,2,150).funds,3300);
+  assert.equal(upgradeInfo({level:2},mine,2,150),null);
+  assert.equal(upgradeInfo({level:0,is_building:true},mine,2,100),null);
 });
